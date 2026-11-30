@@ -38,13 +38,13 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
   const sort = z.enum(["student", "expected", "paid", "remaining"]).catch("remaining").parse(single(params.sort));
   const direction = z.enum(["asc", "desc"]).catch("desc").parse(single(params.direction));
 
-  const [students, paymentEntries, allPaymentTotals] = await Promise.all([
+  const [students, paymentEntries] = await Promise.all([
     db.student.findMany({
-      where: { isActive: true },
+      where: { isActive: true, enrollments: { some: { status: "ACTIVE" } } },
       include: {
         monthlyCharges: {
           where: { billingMonth },
-          include: { payments: { where: { entryType: "PAYMENT" } }, carryoverLines: { include: { enrollment: { include: { course: { select: { name: true } } } }, paymentAllocations: { select: { amount: true } } } } },
+          include: { payments: { where: { entryType: "PAYMENT" } }, carryoverLines: { include: { enrollment: { select: { status: true, course: { select: { name: true } } } }, paymentAllocations: { select: { amount: true } } } } },
         },
         accountEntries: {
           where: {
@@ -67,6 +67,7 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
     db.studentAccountEntry.findMany({
       where: {
         entryType: "PAYMENT",
+        student: { isActive: true, enrollments: { some: { status: "ACTIVE" } } },
         OR: [
           { monthlyCharge: { billingMonth } },
           {
@@ -78,13 +79,7 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
       include: { student: true, monthlyCharge: true },
       orderBy: [{ occurredOn: "desc" }, { createdAt: "desc" }],
     }),
-    db.studentAccountEntry.groupBy({
-      by: ["studentId"],
-      where: { entryType: "PAYMENT" },
-      _sum: { amount: true },
-    }),
   ]);
-  const totalPaidByStudent = new Map(allPaymentTotals.map((item) => [item.studentId, item._sum.amount ?? new Prisma.Decimal(0)]));
   const rows = students.map((student) => {
     const charge = student.monthlyCharges[0] ?? null;
     const derivedExpected = student.enrollments.reduce(
@@ -92,15 +87,13 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
       new Prisma.Decimal(0),
     );
     const carryoverExpected = (charge?.carryoverLines ?? []).reduce(
-      (sum, line) => sum.plus(line.amount),
+      (sum, line) => line.enrollment.status === "ACTIVE" ? sum.plus(line.amount) : sum,
       new Prisma.Decimal(0),
     );
-    // Automatically generated charges are a cache of active enrollments, not
-    // an independent debt. Use the live enrollment total so a later
-    // cancellation cannot leave a false debt on the monthly summary.
-    const expected = charge?.note === "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu."
-      ? derivedExpected.plus(carryoverExpected)
-      : Prisma.Decimal.max(charge?.expectedAmount ?? new Prisma.Decimal(0), derivedExpected);
+    // The collections screen is a live view of active courses. Historic
+    // charges from a course that was cancelled or closed must not keep a
+    // student in debt or credit for the selected month.
+    const expected = derivedExpected.plus(carryoverExpected);
     const expectedConfigured = expected.greaterThan(0);
     const chargePaid = charge
       ? charge.payments.reduce((sum, entry) => sum.plus(entry.amount), new Prisma.Decimal(0))
@@ -118,7 +111,7 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
     const credit = expectedConfigured
       ? Prisma.Decimal.max(new Prisma.Decimal(0), paid.minus(expected))
       : new Prisma.Decimal(0);
-    return { ...student, charge, expected, expectedConfigured, paid, directPaid, paymentEntriesForMonth, remaining, credit, totalPaid: totalPaidByStudent.get(student.id) ?? new Prisma.Decimal(0) };
+    return { ...student, charge, expected, expectedConfigured, paid, directPaid, paymentEntriesForMonth, remaining, credit };
   });
   const filteredRows = rows.filter((row) => {
     const fullName = `${row.firstName} ${row.lastName}`.toLocaleLowerCase("tr-TR");
@@ -143,7 +136,7 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
   const query = { q, balance: balanceFilter, month };
 
   return <div className="space-y-6">
-    <PageHeader title="Tahsilatlar" description="Üstte ödeme bekleyen öğrencileri bulursun. Gerçekleşen ödemeler yalnızca alttaki “Ayın tahsilat kayıtları” bölümünde listelenir." actions={user.role === "ADMIN" ? <div className="flex flex-wrap gap-2"><BulkMonthlyChargeDialog month={month} /><AttendanceCarryoverDialog month={month} /></div> : undefined} />
+    <PageHeader title="Tahsilatlar" description="Hesap yalnızca aktif ders kayıtlarından oluşur. Ödeme bekleyenler üstte; gerçekleşen ödemeler yalnızca alttaki “Ayın tahsilat kayıtları” bölümünde listelenir." actions={user.role === "ADMIN" ? <div className="flex flex-wrap gap-2"><BulkMonthlyChargeDialog month={month} /><AttendanceCarryoverDialog month={month} /></div> : undefined} />
     <Card><CardContent className="pt-6">
       <form className="mb-5 grid gap-3 sm:grid-cols-[auto_160px_1fr_180px_auto] sm:items-end">
         <Button variant="outline" render={<Link href={{ pathname: "/tahsilatlar", query: { ...query, month: shiftMonth(month, -1) } }} />}>Önceki ay</Button>
@@ -160,11 +153,10 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
       </div>
     </CardContent></Card>
     <Card><CardHeader><CardTitle>{balanceFilter === "DEBT" ? "Ödeme bekleyen öğrenciler" : "Aylık öğrenci özeti"}</CardTitle></CardHeader><CardContent>
-      <Table><TableHeader><TableRow>{[["student", "Öğrenci ve tarihler"], ["expected", "Aylık beklenen"], ["paid", "Aylık ödenen"], ["remaining", "Kalan borç"]].map(([value, label]) => <TableHead key={value} className={value === "student" ? undefined : "text-right"}><TableSortLink href={{ pathname: "/tahsilatlar", query: { ...query, sort: value, direction: sort === value && direction === "asc" ? "desc" : "asc" } }} active={sort === value} direction={direction}>{label}</TableSortLink></TableHead>)}<TableHead className="text-right">Toplam ödeme</TableHead><TableHead className="text-right">İşlem</TableHead></TableRow></TableHeader>
+      <Table><TableHeader><TableRow>{[["student", "Öğrenci ve tarihler"], ["expected", "Aylık beklenen"], ["paid", "Aylık ödenen"], ["remaining", "Durum"]].map(([value, label]) => <TableHead key={value} className={value === "student" ? undefined : "text-right"}><TableSortLink href={{ pathname: "/tahsilatlar", query: { ...query, sort: value, direction: sort === value && direction === "asc" ? "desc" : "asc" } }} active={sort === value} direction={direction}>{label}</TableSortLink></TableHead>)}<TableHead className="text-right">İşlem</TableHead></TableRow></TableHeader>
         <TableBody>{filteredRows.map((row) => <TableRow key={row.id}>
-          <TableCell><Link className="font-medium hover:underline" href={`/ogrenciler/${row.id}`}>{row.firstName} {row.lastName}</Link><div className="mt-1 space-y-0.5 text-xs text-muted-foreground">{row.enrollments.map((enrollment) => <p key={enrollment.course.name}>Kayıt · {enrollment.course.name}: {formatDate(enrollment.enrollmentDate)}</p>)}{row.charge?.carryoverLines.map((line) => { const paidAmount = line.paymentAllocations.reduce((sum, allocation) => sum.plus(allocation.amount), new Prisma.Decimal(0)); const remainingAmount = Prisma.Decimal.max(new Prisma.Decimal(0), line.amount.minus(paidAmount)); return <p key={line.id} className={remainingAmount.equals(0) ? "text-emerald-700" : "text-amber-700"}>Devreden · {line.enrollment.course.name}: {line.sourceMonth.toISOString().slice(0, 7)} · {line.lessonCount} ders × {formatMoney(line.unitAmount)} = {formatMoney(line.amount)} · {remainingAmount.equals(0) ? "Ödendi" : paidAmount.greaterThan(0) ? `Ödenen ${formatMoney(paidAmount)} · Kalan ${formatMoney(remainingAmount)}` : `Kalan ${formatMoney(remainingAmount)}`}</p>; })}{row.paymentEntriesForMonth.length ? row.paymentEntriesForMonth.map((entry) => <p key={entry.id}>Ödeme · {formatDate(entry.occurredOn)}: {formatMoney(entry.amount)}</p>) : <p>Ödeme · Bu ay kayıt yok</p>}</div>{!row.expectedConfigured ? <p className="text-xs text-amber-700">Aktif ders ücreti tanımlı değil; borç hesaplanmadı.</p> : null}{row.directPaid.greaterThan(0) ? <p className="text-xs text-muted-foreground">Tahakkuksuz ödeme: {formatMoney(row.directPaid)}</p> : null}{row.credit.greaterThan(0) ? <p className="text-xs text-emerald-700">Devreden fazla ödeme: {formatMoney(row.credit)}</p> : null}</TableCell>
-          <TableCell className="text-right">{row.expectedConfigured ? formatMoney(row.expected) : "—"}</TableCell><TableCell className="text-right text-emerald-700">{formatMoney(row.paid)}</TableCell><TableCell className={row.remaining.greaterThan(0) ? "text-right font-medium text-destructive" : "text-right font-medium"}>{row.expectedConfigured ? formatMoney(row.remaining) : "—"}</TableCell>
-          <TableCell className="text-right font-medium">{formatMoney(row.totalPaid)}</TableCell>
+          <TableCell><Link className="font-medium hover:underline" href={`/ogrenciler/${row.id}`}>{row.firstName} {row.lastName}</Link><div className="mt-1 space-y-0.5 text-xs text-muted-foreground">{row.enrollments.map((enrollment) => <p key={enrollment.course.name}>Kayıt · {enrollment.course.name}: {formatDate(enrollment.enrollmentDate)}</p>)}{row.charge?.carryoverLines.filter((line) => line.enrollment.status === "ACTIVE").map((line) => { const paidAmount = line.paymentAllocations.reduce((sum, allocation) => sum.plus(allocation.amount), new Prisma.Decimal(0)); const remainingAmount = Prisma.Decimal.max(new Prisma.Decimal(0), line.amount.minus(paidAmount)); return <p key={line.id} className={remainingAmount.equals(0) ? "text-emerald-700" : "text-amber-700"}>Devreden · {line.enrollment.course.name}: {line.sourceMonth.toISOString().slice(0, 7)} · {line.lessonCount} ders × {formatMoney(line.unitAmount)} = {formatMoney(line.amount)} · {remainingAmount.equals(0) ? "Ödendi" : paidAmount.greaterThan(0) ? `Ödenen ${formatMoney(paidAmount)} · Kalan ${formatMoney(remainingAmount)}` : `Kalan ${formatMoney(remainingAmount)}`}</p>; })}{row.paymentEntriesForMonth.length ? row.paymentEntriesForMonth.map((entry) => <p key={entry.id}>Ödeme · {formatDate(entry.occurredOn)}: {formatMoney(entry.amount)}</p>) : <p>Ödeme · Bu ay kayıt yok</p>}</div>{!row.expectedConfigured ? <p className="text-xs text-amber-700">Aktif ders ücreti tanımlı değil; borç hesaplanmadı.</p> : null}{row.directPaid.greaterThan(0) ? <p className="text-xs text-muted-foreground">Tahakkuksuz ödeme: {formatMoney(row.directPaid)}</p> : null}{row.credit.greaterThan(0) ? <p className="text-xs text-emerald-700">Fazla ödeme: {formatMoney(row.credit)}</p> : null}</TableCell>
+          <TableCell className="text-right">{row.expectedConfigured ? formatMoney(row.expected) : "—"}</TableCell><TableCell className="text-right text-emerald-700">{formatMoney(row.paid)}</TableCell><TableCell className={row.remaining.greaterThan(0) ? "text-right font-medium text-destructive" : "text-right font-medium text-emerald-700"}>{!row.expectedConfigured ? "—" : row.remaining.greaterThan(0) ? `Kalan ${formatMoney(row.remaining)}` : "Ödendi"}</TableCell>
           <TableCell className="text-right">{canMutateOperations(user.role) ? <MonthlyPaymentDialog studentId={row.id} studentName={`${row.firstName} ${row.lastName}`} month={month} today={paymentDate} /> : null}</TableCell>
         </TableRow>)}</TableBody></Table>
       {!filteredRows.length ? <p className="py-8 text-center text-sm text-muted-foreground">Seçilen ay ve filtrelere uygun aktif öğrenci bulunamadı.</p> : null}
