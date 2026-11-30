@@ -32,7 +32,9 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
   const billingMonth = monthDate(month);
   const nextBillingMonth = monthDate(shiftMonth(month, 1));
   const q = boundedQuery(params.q);
-  const balanceFilter = z.enum(["DEBT", "CREDIT", "ZERO"]).safeParse(single(params.balance));
+  // Collections is primarily used to find people who still need to pay.
+  // Open there by default; the other views remain available from the filter.
+  const balanceFilter = z.enum(["ALL", "DEBT", "CREDIT", "ZERO"]).catch("DEBT").parse(single(params.balance));
   const sort = z.enum(["student", "expected", "paid", "remaining"]).catch("remaining").parse(single(params.sort));
   const direction = z.enum(["asc", "desc"]).catch("desc").parse(single(params.direction));
 
@@ -121,9 +123,9 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
   const filteredRows = rows.filter((row) => {
     const fullName = `${row.firstName} ${row.lastName}`.toLocaleLowerCase("tr-TR");
     if (q && !fullName.includes(q.toLocaleLowerCase("tr-TR"))) return false;
-    if (balanceFilter.data === "DEBT") return row.remaining.greaterThan(0);
-    if (balanceFilter.data === "CREDIT") return row.credit.greaterThan(0);
-    if (balanceFilter.data === "ZERO") return row.remaining.equals(0) && row.credit.equals(0);
+    if (balanceFilter === "DEBT") return row.remaining.greaterThan(0);
+    if (balanceFilter === "CREDIT") return row.credit.greaterThan(0);
+    if (balanceFilter === "ZERO") return row.remaining.equals(0) && row.credit.equals(0);
     return true;
   }).sort((left, right) => {
     const multiplier = direction === "asc" ? 1 : -1;
@@ -138,16 +140,16 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
   const monthlyCollected = paymentEntries.reduce((sum, entry) => sum.plus(entry.amount), new Prisma.Decimal(0));
   const today = new Date().toISOString().slice(0, 10);
   const paymentDate = today.slice(0, 7) === month ? today : `${month}-01`;
-  const query = { q, balance: balanceFilter.success ? balanceFilter.data : "ALL", month };
+  const query = { q, balance: balanceFilter, month };
 
   return <div className="space-y-6">
-    <PageHeader title="Tahsilatlar" description="Aylık beklenen tutarlar aktif kesin kayıtların kayıt ücretlerinden otomatik hesaplanır; ödeme girildiğinde tahakkuk da otomatik oluşturulur." actions={user.role === "ADMIN" ? <div className="flex flex-wrap gap-2"><BulkMonthlyChargeDialog month={month} /><AttendanceCarryoverDialog month={month} /></div> : undefined} />
+    <PageHeader title="Tahsilatlar" description="Üstte ödeme bekleyen öğrencileri bulursun. Gerçekleşen ödemeler yalnızca alttaki “Ayın tahsilat kayıtları” bölümünde listelenir." actions={user.role === "ADMIN" ? <div className="flex flex-wrap gap-2"><BulkMonthlyChargeDialog month={month} /><AttendanceCarryoverDialog month={month} /></div> : undefined} />
     <Card><CardContent className="pt-6">
       <form className="mb-5 grid gap-3 sm:grid-cols-[auto_160px_1fr_180px_auto] sm:items-end">
         <Button variant="outline" render={<Link href={{ pathname: "/tahsilatlar", query: { ...query, month: shiftMonth(month, -1) } }} />}>Önceki ay</Button>
         <div className="space-y-2"><label htmlFor="collection-month" className="text-sm font-medium">Ay</label><Input id="collection-month" name="month" type="month" defaultValue={month} /></div>
         <div className="space-y-2"><label htmlFor="collection-search" className="text-sm font-medium">Öğrenci ara</label><Input id="collection-search" name="q" defaultValue={q} /></div>
-        <div className="space-y-2"><label htmlFor="balance-filter" className="text-sm font-medium">Durum</label><select id="balance-filter" name="balance" defaultValue={balanceFilter.success ? balanceFilter.data : "ALL"} className="h-8 w-full rounded-lg border bg-transparent px-2 text-sm"><option value="ALL">Tümü</option><option value="DEBT">Borçlu</option><option value="CREDIT">Fazla ödemeli</option><option value="ZERO">Bakiyesi sıfır</option></select></div>
+        <div className="space-y-2"><label htmlFor="balance-filter" className="text-sm font-medium">Gösterilecek kişiler</label><select id="balance-filter" name="balance" defaultValue={balanceFilter} className="h-8 w-full rounded-lg border bg-transparent px-2 text-sm"><option value="DEBT">Ödeme bekleyen</option><option value="ALL">Tümü</option><option value="CREDIT">Fazla ödemeli</option><option value="ZERO">Bakiyesi sıfır</option></select></div>
         <Button type="submit">Göster</Button>
       </form>
       <div className="grid gap-3 rounded-lg border p-4 sm:grid-cols-4">
@@ -157,7 +159,7 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
         <div><p className="text-sm text-muted-foreground">Fazla ödeme</p><p className="text-lg font-semibold text-emerald-700">{formatMoney(totals.credit)}</p></div>
       </div>
     </CardContent></Card>
-    <Card><CardHeader><CardTitle>Aylık öğrenci özeti</CardTitle></CardHeader><CardContent>
+    <Card><CardHeader><CardTitle>{balanceFilter === "DEBT" ? "Ödeme bekleyen öğrenciler" : "Aylık öğrenci özeti"}</CardTitle></CardHeader><CardContent>
       <Table><TableHeader><TableRow>{[["student", "Öğrenci ve tarihler"], ["expected", "Aylık beklenen"], ["paid", "Aylık ödenen"], ["remaining", "Kalan borç"]].map(([value, label]) => <TableHead key={value} className={value === "student" ? undefined : "text-right"}><TableSortLink href={{ pathname: "/tahsilatlar", query: { ...query, sort: value, direction: sort === value && direction === "asc" ? "desc" : "asc" } }} active={sort === value} direction={direction}>{label}</TableSortLink></TableHead>)}<TableHead className="text-right">Toplam ödeme</TableHead><TableHead className="text-right">İşlem</TableHead></TableRow></TableHeader>
         <TableBody>{filteredRows.map((row) => <TableRow key={row.id}>
           <TableCell><Link className="font-medium hover:underline" href={`/ogrenciler/${row.id}`}>{row.firstName} {row.lastName}</Link><div className="mt-1 space-y-0.5 text-xs text-muted-foreground">{row.enrollments.map((enrollment) => <p key={enrollment.course.name}>Kayıt · {enrollment.course.name}: {formatDate(enrollment.enrollmentDate)}</p>)}{row.charge?.carryoverLines.map((line) => { const paidAmount = line.paymentAllocations.reduce((sum, allocation) => sum.plus(allocation.amount), new Prisma.Decimal(0)); const remainingAmount = Prisma.Decimal.max(new Prisma.Decimal(0), line.amount.minus(paidAmount)); return <p key={line.id} className={remainingAmount.equals(0) ? "text-emerald-700" : "text-amber-700"}>Devreden · {line.enrollment.course.name}: {line.sourceMonth.toISOString().slice(0, 7)} · {line.lessonCount} ders × {formatMoney(line.unitAmount)} = {formatMoney(line.amount)} · {remainingAmount.equals(0) ? "Ödendi" : paidAmount.greaterThan(0) ? `Ödenen ${formatMoney(paidAmount)} · Kalan ${formatMoney(remainingAmount)}` : `Kalan ${formatMoney(remainingAmount)}`}</p>; })}{row.paymentEntriesForMonth.length ? row.paymentEntriesForMonth.map((entry) => <p key={entry.id}>Ödeme · {formatDate(entry.occurredOn)}: {formatMoney(entry.amount)}</p>) : <p>Ödeme · Bu ay kayıt yok</p>}</div>{!row.expectedConfigured ? <p className="text-xs text-amber-700">Aktif ders ücreti tanımlı değil; borç hesaplanmadı.</p> : null}{row.directPaid.greaterThan(0) ? <p className="text-xs text-muted-foreground">Tahakkuksuz ödeme: {formatMoney(row.directPaid)}</p> : null}{row.credit.greaterThan(0) ? <p className="text-xs text-emerald-700">Devreden fazla ödeme: {formatMoney(row.credit)}</p> : null}</TableCell>
