@@ -123,19 +123,11 @@ export function BulkMonthlyChargeDialog({ month }: { month: string }) {
         <DialogHeader>
           <DialogTitle>Toplu aylık tahakkuk</DialogTitle>
           <DialogDescription>
-            {month} için aktif öğrencilerde yalnızca eksik tahakkuklar oluşturulur; mevcut tutarlar değişmez.
+            {month} için aktif kesin kaydı olan öğrencilerde yalnızca eksik tahakkuklar oluşturulur. Tutar, her öğrencinin aktif ders ücretlerinin toplamından otomatik hesaplanır.
           </DialogDescription>
         </DialogHeader>
         <ActionForm action={createMonthlyChargesForActiveStudents} className="space-y-3">
           <input type="hidden" name="month" value={month} />
-          <div className="space-y-2">
-            <Label htmlFor="bulk-charge-amount">Kişi başı aylık beklenen (TL)</Label>
-            <Input id="bulk-charge-amount" name="expectedAmount" type="number" min="0" step="0.01" required />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="bulk-charge-note">Not</Label>
-            <Textarea id="bulk-charge-note" name="note" maxLength={500} rows={3} />
-          </div>
           <Button type="submit" className="w-full">Eksik tahakkukları oluştur</Button>
         </ActionForm>
       </DialogContent>

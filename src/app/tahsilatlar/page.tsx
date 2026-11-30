@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { AttendanceCarryoverDialog, MonthlyPaymentDialog } from "@/components/monthly-charge-dialog";
+import { AttendanceCarryoverDialog, BulkMonthlyChargeDialog, MonthlyPaymentDialog } from "@/components/monthly-charge-dialog";
 import { PaymentActionsDialog } from "@/components/payment-actions-dialog";
 import { PageHeader } from "@/components/page-header";
 import { TableSortLink } from "@/components/table-sort-link";
@@ -141,7 +141,7 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
   const query = { q, balance: balanceFilter.success ? balanceFilter.data : "ALL", month };
 
   return <div className="space-y-6">
-    <PageHeader title="Tahsilatlar" description="Aylık beklenen tutarlar aktif kesin kayıtların kayıt ücretlerinden otomatik hesaplanır; ödeme girildiğinde tahakkuk da otomatik oluşturulur." actions={user.role === "ADMIN" ? <AttendanceCarryoverDialog month={month} /> : undefined} />
+    <PageHeader title="Tahsilatlar" description="Aylık beklenen tutarlar aktif kesin kayıtların kayıt ücretlerinden otomatik hesaplanır; ödeme girildiğinde tahakkuk da otomatik oluşturulur." actions={user.role === "ADMIN" ? <div className="flex flex-wrap gap-2"><BulkMonthlyChargeDialog month={month} /><AttendanceCarryoverDialog month={month} /></div> : undefined} />
     <Card><CardContent className="pt-6">
       <form className="mb-5 grid gap-3 sm:grid-cols-[auto_160px_1fr_180px_auto] sm:items-end">
         <Button variant="outline" render={<Link href={{ pathname: "/tahsilatlar", query: { ...query, month: shiftMonth(month, -1) } }} />}>Önceki ay</Button>

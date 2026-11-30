@@ -1278,8 +1278,6 @@ const monthlyChargeSchema = z.object({
 });
 const bulkMonthlyChargeSchema = z.object({
   month: billingMonth,
-  expectedAmount: money,
-  note: optionalText(500),
 });
 const carryoverChargeSchema = z.object({
   month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),
@@ -1577,8 +1575,6 @@ export async function createMonthlyChargesForActiveStudents(
 ): Promise<ActionState> {
   const parsed = bulkMonthlyChargeSchema.safeParse({
     month: formValue(formData, "month"),
-    expectedAmount: formValue(formData, "expectedAmount"),
-    note: formValue(formData, "note"),
   });
   if (!parsed.success)
     return actionError(parsed.error.issues[0]?.message ?? invalid().message);
@@ -1586,22 +1582,30 @@ export async function createMonthlyChargesForActiveStudents(
     const { user } = await secure(["ADMIN"], async () => null);
     const count = await db.$transaction(async (tx) => {
       const students = await tx.student.findMany({
-        where: { isActive: true },
-        select: { id: true },
+        where: { isActive: true, enrollments: { some: { status: "ACTIVE" } } },
+        select: {
+          id: true,
+          enrollments: {
+            where: { status: "ACTIVE" },
+            select: { agreedFeeAmount: true },
+          },
+        },
       });
       const result = await tx.studentMonthlyCharge.createMany({
         data: students.map((student) => ({
           studentId: student.id,
           billingMonth: billingMonthDate(parsed.data.month),
-          expectedAmount: parsed.data.expectedAmount,
-          note: parsed.data.note,
+          expectedAmount: student.enrollments.reduce(
+            (total, enrollment) => total.plus(enrollment.agreedFeeAmount),
+            new Prisma.Decimal(0),
+          ),
+          note: "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu.",
           createdByUserId: user.id,
         })),
         skipDuplicates: true,
       });
       await writeAudit(tx, user.id, "STUDENT_MONTHLY_CHARGES_BULK_CREATED", "StudentMonthlyCharge", null, {
         month: parsed.data.month,
-        expectedAmount: parsed.data.expectedAmount.toString(),
         created: result.count,
       });
       return result.count;
