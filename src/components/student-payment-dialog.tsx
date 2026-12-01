@@ -16,11 +16,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 
-function lastDayOfMonth(month: string) {
-  const [year, monthNumber] = month.split("-").map(Number);
-  return new Date(Date.UTC(year, monthNumber, 0)).toISOString().slice(0, 10);
-}
-
 export function StudentPaymentDialog({
   studentId,
   studentName,
@@ -30,7 +25,6 @@ export function StudentPaymentDialog({
   studentName: string;
   currentMonth: string;
 }) {
-  const [month, setMonth] = useState(currentMonth);
   const [paidOn, setPaidOn] = useState(`${currentMonth}-01`);
   const renewPaymentRequestId = (event: FormEvent<HTMLFormElement>) => {
     const field = event.currentTarget.elements.namedItem("paymentRequestId");
@@ -46,27 +40,14 @@ export function StudentPaymentDialog({
         <DialogHeader>
           <DialogTitle>Ödeme gir</DialogTitle>
           <DialogDescription>
-            {studentName} için ödeme ilgili aya kaydedilir. O ayda tahakkuk
-            varsa otomatik olarak bağlanır. Devreden ders borcuna mahsup etmek için aşağıdaki seçeneği işaretleyin.
+            {studentName} için ödeme, seçilen tarihin ait olduğu ayın tahakkukuna
+            otomatik bağlanır. Devreden ders borcuna mahsup etmek için aşağıdaki seçeneği işaretleyin.
           </DialogDescription>
         </DialogHeader>
         <ActionForm action={recordStudentPayment} className="space-y-3" onSubmit={renewPaymentRequestId}>
             <input type="hidden" name="studentId" value={studentId} />
             <input type="hidden" name="paymentRequestId" defaultValue={crypto.randomUUID()} />
-            <div className="space-y-2">
-              <Label htmlFor={`student-payment-month-${studentId}`}>İlgili ay</Label>
-              <Input
-                id={`student-payment-month-${studentId}`}
-                name="month"
-                type="month"
-                value={month}
-                onChange={(event) => {
-                  setMonth(event.target.value);
-                  setPaidOn(`${event.target.value}-01`);
-                }}
-                required
-              />
-            </div>
+            <input type="hidden" name="month" value={paidOn.slice(0, 7)} />
             <div className="space-y-2">
               <Label htmlFor={`student-payment-amount-${studentId}`}>Tutar (TL)</Label>
               <Input id={`student-payment-amount-${studentId}`} name="amount" type="number" min="0.01" step="0.01" inputMode="decimal" required />
@@ -77,15 +58,12 @@ export function StudentPaymentDialog({
                 id={`student-payment-date-${studentId}`}
                 name="paidOn"
                 type="date"
-                min={`${month}-01`}
-                max={lastDayOfMonth(month)}
                 value={paidOn}
                 onChange={(event) => setPaidOn(event.target.value)}
                 required
               />
               <p className="text-xs text-muted-foreground">
-                Tahakkuk tanımlı değilse ödeme yine kaydedilir; bu ay için
-                beklenen borç hesaplanmaz.
+                Ödeme tarihi, tahakkukun hangi aya ekleneceğini belirler.
               </p>
             </div>
             <div className="space-y-2">

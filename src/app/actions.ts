@@ -1742,6 +1742,66 @@ async function allocatePaymentToCarryoverLines(
   }
 }
 
+async function ensureMonthlyChargeForPayment(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  studentId: string,
+  month: string,
+) {
+  const billingMonth = billingMonthDate(month);
+  let charge = await tx.studentMonthlyCharge.findFirst({
+    where: { studentId, billingMonth },
+  });
+  const activeEnrollments = await tx.enrollment.findMany({
+    where: { studentId, status: "ACTIVE" },
+    select: { agreedFeeAmount: true },
+  });
+  if (!activeEnrollments.length) throw new Error("STUDENT_WITHOUT_ACTIVE_ENROLLMENT");
+
+  const derivedExpectedAmount = activeEnrollments.reduce(
+    (total, enrollment) => total.plus(enrollment.agreedFeeAmount),
+    new Prisma.Decimal(0),
+  );
+  if (!charge && derivedExpectedAmount.greaterThan(0)) {
+    charge = await tx.studentMonthlyCharge.create({
+      data: {
+        studentId,
+        billingMonth,
+        expectedAmount: derivedExpectedAmount,
+        note: "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu.",
+        createdByUserId: userId,
+      },
+    });
+    await writeAudit(tx, userId, "STUDENT_MONTHLY_CHARGE_AUTO_CREATED", "StudentMonthlyCharge", charge.id, {
+      studentId,
+      month,
+      expectedAmount: derivedExpectedAmount.toString(),
+    });
+  } else if (charge && charge.note === "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu.") {
+    const carryoverTotal = await tx.studentMonthlyCarryoverLine.aggregate({
+      where: { monthlyChargeId: charge.id },
+      _sum: { amount: true },
+    });
+    const expectedAmount = derivedExpectedAmount.plus(
+      carryoverTotal._sum.amount ?? new Prisma.Decimal(0),
+    );
+    if (!expectedAmount.equals(charge.expectedAmount)) {
+      const previousExpectedAmount = charge.expectedAmount;
+      charge = await tx.studentMonthlyCharge.update({
+        where: { id: charge.id },
+        data: { expectedAmount },
+      });
+      await writeAudit(tx, userId, "STUDENT_MONTHLY_CHARGE_AUTO_UPDATED", "StudentMonthlyCharge", charge.id, {
+        studentId,
+        month,
+        previousExpectedAmount: previousExpectedAmount.toString(),
+        expectedAmount: expectedAmount.toString(),
+      });
+    }
+  }
+  return charge;
+}
+
 export async function recordStudentPayment(
   _state: ActionState,
   formData: FormData,
@@ -1759,6 +1819,7 @@ export async function recordStudentPayment(
   try {
     const { user } = await secure(["ADMIN", "OPERATOR"], async () => null);
     let paymentRequestId = parsed.data.paymentRequestId;
+    const paymentMonth = parsed.data.paidOn.slice(0, 7);
     const created = await db.$transaction(async (tx) => {
       const alreadyRecorded = await tx.studentAccountEntry.findUnique({
         where: { paymentRequestId },
@@ -1774,7 +1835,7 @@ export async function recordStudentPayment(
           alreadyRecorded.studentId === parsed.data.studentId &&
           alreadyRecorded.amount.equals(parsed.data.amount) &&
           alreadyRecorded.occurredOn.toISOString().slice(0, 10) === parsed.data.paidOn &&
-          alreadyRecorded.monthlyCharge?.billingMonth.toISOString().slice(0, 7) === parsed.data.month;
+          alreadyRecorded.monthlyCharge?.billingMonth.toISOString().slice(0, 7) === paymentMonth;
         if (isSamePayment) return false;
 
         // An open page can retain an old request id after a successful payment.
@@ -1782,77 +1843,12 @@ export async function recordStudentPayment(
         paymentRequestId = randomUUID();
       }
       await tx.student.findUniqueOrThrow({ where: { id: parsed.data.studentId } });
-      const activeEnrollments = await tx.enrollment.findMany({
-        where: { studentId: parsed.data.studentId, status: "ACTIVE" },
-        select: { agreedFeeAmount: true },
-      });
-      if (!activeEnrollments.length) throw new Error("STUDENT_WITHOUT_ACTIVE_ENROLLMENT");
-      if (parsed.data.month !== parsed.data.paidOn.slice(0, 7)) return null;
-      const billingMonth = billingMonthDate(parsed.data.month);
-      let charge = await tx.studentMonthlyCharge.findFirst({
-        where: {
-          studentId: parsed.data.studentId,
-          billingMonth,
-        },
-      });
-      const derivedExpectedAmount = activeEnrollments.reduce(
-        (total, enrollment) => total.plus(enrollment.agreedFeeAmount),
-        new Prisma.Decimal(0),
+      const charge = await ensureMonthlyChargeForPayment(
+        tx,
+        user.id,
+        parsed.data.studentId,
+        paymentMonth,
       );
-      if (!charge && derivedExpectedAmount.greaterThan(0)) {
-        charge = await tx.studentMonthlyCharge.create({
-          data: {
-            studentId: parsed.data.studentId,
-            billingMonth,
-            expectedAmount: derivedExpectedAmount,
-            note: "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu.",
-            createdByUserId: user.id,
-          },
-        });
-        await writeAudit(
-          tx,
-          user.id,
-          "STUDENT_MONTHLY_CHARGE_AUTO_CREATED",
-          "StudentMonthlyCharge",
-          charge.id,
-          {
-            studentId: parsed.data.studentId,
-            month: parsed.data.month,
-            expectedAmount: derivedExpectedAmount.toString(),
-          },
-        );
-      } else if (
-        charge &&
-        charge.note === "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu."
-      ) {
-        const carryoverTotal = await tx.studentMonthlyCarryoverLine.aggregate({
-          where: { monthlyChargeId: charge.id },
-          _sum: { amount: true },
-        });
-        const expectedAmount = derivedExpectedAmount.plus(
-          carryoverTotal._sum.amount ?? new Prisma.Decimal(0),
-        );
-        if (!expectedAmount.equals(charge.expectedAmount)) {
-          const previousExpectedAmount = charge.expectedAmount;
-          charge = await tx.studentMonthlyCharge.update({
-            where: { id: charge.id },
-            data: { expectedAmount },
-          });
-          await writeAudit(
-            tx,
-            user.id,
-            "STUDENT_MONTHLY_CHARGE_AUTO_UPDATED",
-            "StudentMonthlyCharge",
-            charge.id,
-            {
-              studentId: parsed.data.studentId,
-              month: parsed.data.month,
-              previousExpectedAmount: previousExpectedAmount.toString(),
-              expectedAmount: expectedAmount.toString(),
-            },
-          );
-        }
-      }
       const entry = await tx.studentAccountEntry.create({
         data: {
           studentId: parsed.data.studentId,
@@ -1876,20 +1872,18 @@ export async function recordStudentPayment(
         {
           studentId: parsed.data.studentId,
           monthlyChargeId: charge?.id ?? null,
-          month: parsed.data.month,
+          month: paymentMonth,
           amount: parsed.data.amount.toString(),
           paidOn: parsed.data.paidOn,
         },
       );
       return true;
     });
-    if (created === null)
-      return actionError("Ödeme tarihi, seçilen ay içinde olmalıdır.");
     if (!created) return actionSuccess("Bu ödeme zaten kaydedilmiş.");
     revalidatePath(`/ogrenciler/${parsed.data.studentId}`);
     revalidatePath("/ogrenciler");
     revalidatePath("/tahsilatlar");
-    return actionSuccess("Ödeme kaydedildi. Bu ay için tahakkuk yoksa ödeme aylık tahsilata dahil edilir; beklenen borç hesaplanmaz.");
+    return actionSuccess("Ödeme kaydedildi ve ödeme tarihinin ait olduğu ayın tahakkukuna bağlandı.");
   } catch (error) {
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -2003,18 +1997,19 @@ export async function updateStudentPayment(
           amount: { gt: 0 },
         },
       });
-      if (payment.monthlyChargeId) {
-        const charge = await tx.studentMonthlyCharge.findFirstOrThrow({
-          where: { id: payment.monthlyChargeId, studentId: payment.studentId },
-        });
-        if (charge.billingMonth.toISOString().slice(0, 7) !== parsed.data.paidOn.slice(0, 7))
-          throw new Error("PAYMENT_DATE_MONTH_MISMATCH");
-      }
+      const paymentMonth = parsed.data.paidOn.slice(0, 7);
+      const charge = await ensureMonthlyChargeForPayment(
+        tx,
+        user.id,
+        payment.studentId,
+        paymentMonth,
+      );
       const updated = await tx.studentAccountEntry.update({
         where: { id: payment.id },
         data: {
           amount: parsed.data.amount,
           occurredOn: new Date(parsed.data.paidOn),
+          monthlyChargeId: charge?.id ?? null,
         },
       });
       const hadCarryoverAllocation = await tx.studentCarryoverPaymentAllocation.count({
@@ -2044,11 +2039,6 @@ export async function updateStudentPayment(
     revalidatePath("/tahsilatlar");
     return actionSuccess("Ödeme güncellendi.");
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message === "PAYMENT_DATE_MONTH_MISMATCH"
-    )
-      return actionError("Ödeme tarihi, bağlı aylık tahakkukla aynı ayda olmalıdır.");
     return failed("updateStudentPayment", error, "Ödeme güncellenemedi.");
   }
 }

@@ -86,7 +86,7 @@ export function MonthlyPaymentDialog({
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Aylık ödeme ekle</DialogTitle>
-          <DialogDescription>{studentName} · {month}. Tahakkuk varsa ödeme otomatik olarak bağlanır. Devreden ders borcuna mahsup etmek için aşağıdaki seçeneği işaretleyin.</DialogDescription>
+          <DialogDescription>{studentName} · Ödeme, seçtiğiniz tarihin ait olduğu ayın tahakkukuna otomatik bağlanır. Devreden ders borcuna mahsup etmek için aşağıdaki seçeneği işaretleyin.</DialogDescription>
         </DialogHeader>
         <ActionForm action={recordStudentPayment} className="space-y-3" onSubmit={renewPaymentRequestId}>
           <input type="hidden" name="studentId" value={studentId} />
