@@ -140,6 +140,10 @@ const studentEnrollmentDeactivationSchema = z.object({
   reason: requiredText(1000),
 });
 
+const automaticMonthlyChargeNote = "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu.";
+const inactivePaymentMonthlyChargeNote =
+  "Pasif kesin kayıt için yalnızca ödeme kaydı oluşturuldu; aylık beklenene dahil edilmez.";
+
 const academyPaymentSchema = z.object({
   enrollmentId: id,
   amount: money.refine((value) => value.greaterThan(0), {
@@ -195,6 +199,57 @@ async function failed(action: string, error: unknown, message?: string) {
     requestId,
   });
   return actionError(message);
+}
+
+async function syncAutomaticMonthlyChargesForStudent(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  studentId: string,
+) {
+  const [activeEnrollments, charges] = await Promise.all([
+    tx.enrollment.findMany({
+      where: { studentId, status: "ACTIVE" },
+      select: { agreedFeeAmount: true },
+    }),
+    tx.studentMonthlyCharge.findMany({
+      where: { studentId, note: automaticMonthlyChargeNote },
+      include: {
+        carryoverLines: {
+          include: { enrollment: { select: { status: true } } },
+        },
+      },
+    }),
+  ]);
+  const activeCourseTotal = activeEnrollments.reduce(
+    (total, enrollment) => total.plus(enrollment.agreedFeeAmount),
+    new Prisma.Decimal(0),
+  );
+  let updated = 0;
+  for (const charge of charges) {
+    const activeCarryoverTotal = charge.carryoverLines.reduce(
+      (total, line) =>
+        line.enrollment.status === "ACTIVE" ? total.plus(line.amount) : total,
+      new Prisma.Decimal(0),
+    );
+    const expectedAmount = activeCourseTotal.plus(activeCarryoverTotal);
+    if (expectedAmount.equals(charge.expectedAmount)) continue;
+    await tx.studentMonthlyCharge.update({
+      where: { id: charge.id },
+      data: { expectedAmount },
+    });
+    updated += 1;
+  }
+  if (updated) {
+    await writeAudit(
+      tx,
+      userId,
+      "STUDENT_MONTHLY_CHARGES_RECALCULATED",
+      "Student",
+      studentId,
+      { updated, basis: "active-enrollments-and-active-carryover-only" },
+    );
+  }
+  return updated;
 }
 
 export async function createAcademyEnrollment(
@@ -1229,10 +1284,16 @@ export async function deactivateStudentEnrollments(
           }),
         ),
       );
+      await syncAutomaticMonthlyChargesForStudent(
+        tx,
+        user.id,
+        parsed.data.studentId,
+      );
       return enrollments;
     });
     revalidatePath("/ogrenciler");
     revalidatePath(`/ogrenciler/${parsed.data.studentId}`);
+    revalidatePath("/tahsilatlar");
     for (const enrollment of result) {
       revalidatePath(`/dersler/${enrollment.courseId}`);
       revalidatePath(`/dersler/${enrollment.courseId}/ogrenciler`);
@@ -1756,31 +1817,28 @@ async function ensureMonthlyChargeForPayment(
     where: { studentId, status: "ACTIVE" },
     select: { agreedFeeAmount: true },
   });
-  // Payments can be entered after a course was made passive. In that case,
-  // retain the course's historic fee as the monthly charge basis without
-  // reactivating the enrollment or making it part of live collections.
-  const enrollments = activeEnrollments.length
-    ? activeEnrollments
-    : await tx.enrollment.findMany({
-        where: { studentId },
-        select: { agreedFeeAmount: true },
-      });
-  if (!enrollments.length) throw new Error("STUDENT_WITHOUT_ENROLLMENT");
+  if (!activeEnrollments.length) {
+    const enrollment = await tx.enrollment.findFirst({
+      where: { studentId },
+      select: { id: true },
+    });
+    if (!enrollment) throw new Error("STUDENT_WITHOUT_ENROLLMENT");
+  }
   const hasActiveEnrollment = activeEnrollments.length > 0;
 
-  const derivedExpectedAmount = enrollments.reduce(
+  const derivedExpectedAmount = activeEnrollments.reduce(
     (total, enrollment) => total.plus(enrollment.agreedFeeAmount),
     new Prisma.Decimal(0),
   );
-  if (!charge && derivedExpectedAmount.greaterThan(0)) {
+  if (!charge) {
     charge = await tx.studentMonthlyCharge.create({
       data: {
         studentId,
         billingMonth,
         expectedAmount: derivedExpectedAmount,
         note: hasActiveEnrollment
-          ? "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu."
-          : "Pasif kesin kayıt ücretlerinden ödeme kaydı için otomatik oluşturuldu.",
+          ? automaticMonthlyChargeNote
+          : inactivePaymentMonthlyChargeNote,
         createdByUserId: userId,
       },
     });
@@ -1789,27 +1847,11 @@ async function ensureMonthlyChargeForPayment(
       month,
       expectedAmount: derivedExpectedAmount.toString(),
     });
-  } else if (charge && charge.note === "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu.") {
-    const carryoverTotal = await tx.studentMonthlyCarryoverLine.aggregate({
-      where: { monthlyChargeId: charge.id },
-      _sum: { amount: true },
+  } else if (charge.note === automaticMonthlyChargeNote) {
+    await syncAutomaticMonthlyChargesForStudent(tx, userId, studentId);
+    charge = await tx.studentMonthlyCharge.findUniqueOrThrow({
+      where: { id: charge.id },
     });
-    const expectedAmount = derivedExpectedAmount.plus(
-      carryoverTotal._sum.amount ?? new Prisma.Decimal(0),
-    );
-    if (!expectedAmount.equals(charge.expectedAmount)) {
-      const previousExpectedAmount = charge.expectedAmount;
-      charge = await tx.studentMonthlyCharge.update({
-        where: { id: charge.id },
-        data: { expectedAmount },
-      });
-      await writeAudit(tx, userId, "STUDENT_MONTHLY_CHARGE_AUTO_UPDATED", "StudentMonthlyCharge", charge.id, {
-        studentId,
-        month,
-        previousExpectedAmount: previousExpectedAmount.toString(),
-        expectedAmount: expectedAmount.toString(),
-      });
-    }
   }
   return charge;
 }
