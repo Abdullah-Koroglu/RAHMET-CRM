@@ -1756,9 +1756,19 @@ async function ensureMonthlyChargeForPayment(
     where: { studentId, status: "ACTIVE" },
     select: { agreedFeeAmount: true },
   });
-  if (!activeEnrollments.length) throw new Error("STUDENT_WITHOUT_ACTIVE_ENROLLMENT");
+  // Payments can be entered after a course was made passive. In that case,
+  // retain the course's historic fee as the monthly charge basis without
+  // reactivating the enrollment or making it part of live collections.
+  const enrollments = activeEnrollments.length
+    ? activeEnrollments
+    : await tx.enrollment.findMany({
+        where: { studentId },
+        select: { agreedFeeAmount: true },
+      });
+  if (!enrollments.length) throw new Error("STUDENT_WITHOUT_ENROLLMENT");
+  const hasActiveEnrollment = activeEnrollments.length > 0;
 
-  const derivedExpectedAmount = activeEnrollments.reduce(
+  const derivedExpectedAmount = enrollments.reduce(
     (total, enrollment) => total.plus(enrollment.agreedFeeAmount),
     new Prisma.Decimal(0),
   );
@@ -1768,7 +1778,9 @@ async function ensureMonthlyChargeForPayment(
         studentId,
         billingMonth,
         expectedAmount: derivedExpectedAmount,
-        note: "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu.",
+        note: hasActiveEnrollment
+          ? "Aktif kesin kayıt ücretlerinden otomatik oluşturuldu."
+          : "Pasif kesin kayıt ücretlerinden ödeme kaydı için otomatik oluşturuldu.",
         createdByUserId: userId,
       },
     });
