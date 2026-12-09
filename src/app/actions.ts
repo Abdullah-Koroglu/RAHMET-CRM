@@ -209,7 +209,7 @@ async function syncAutomaticMonthlyChargesForStudent(
   const [activeEnrollments, charges] = await Promise.all([
     tx.enrollment.findMany({
       where: { studentId, status: "ACTIVE" },
-      select: { agreedFeeAmount: true },
+      select: { agreedFeeAmount: true, enrollmentDate: true },
     }),
     tx.studentMonthlyCharge.findMany({
       where: { studentId, note: automaticMonthlyChargeNote },
@@ -220,12 +220,16 @@ async function syncAutomaticMonthlyChargesForStudent(
       },
     }),
   ]);
-  const activeCourseTotal = activeEnrollments.reduce(
-    (total, enrollment) => total.plus(enrollment.agreedFeeAmount),
-    new Prisma.Decimal(0),
-  );
   let updated = 0;
   for (const charge of charges) {
+    const nextBillingMonth = new Date(charge.billingMonth);
+    nextBillingMonth.setUTCMonth(nextBillingMonth.getUTCMonth() + 1);
+    const activeCourseTotal = activeEnrollments
+      .filter((enrollment) => enrollment.enrollmentDate < nextBillingMonth)
+      .reduce(
+        (total, enrollment) => total.plus(enrollment.agreedFeeAmount),
+        new Prisma.Decimal(0),
+      );
     const activeCarryoverTotal = charge.carryoverLines.reduce(
       (total, line) =>
         line.enrollment.status === "ACTIVE" ? total.plus(line.amount) : total,
@@ -246,7 +250,7 @@ async function syncAutomaticMonthlyChargesForStudent(
       "STUDENT_MONTHLY_CHARGES_RECALCULATED",
       "Student",
       studentId,
-      { updated, basis: "active-enrollments-and-active-carryover-only" },
+      { updated, basis: "active-enrollments-from-registration-month-and-active-carryover-only" },
     );
   }
   return updated;
@@ -1642,12 +1646,15 @@ export async function createMonthlyChargesForActiveStudents(
   try {
     const { user } = await secure(["ADMIN"], async () => null);
     const count = await db.$transaction(async (tx) => {
+      const billingMonth = billingMonthDate(parsed.data.month);
+      const nextBillingMonth = new Date(billingMonth);
+      nextBillingMonth.setUTCMonth(nextBillingMonth.getUTCMonth() + 1);
       const students = await tx.student.findMany({
-        where: { isActive: true, enrollments: { some: { status: "ACTIVE" } } },
+        where: { isActive: true, enrollments: { some: { status: "ACTIVE", enrollmentDate: { lt: nextBillingMonth } } } },
         select: {
           id: true,
           enrollments: {
-            where: { status: "ACTIVE" },
+            where: { status: "ACTIVE", enrollmentDate: { lt: nextBillingMonth } },
             select: { agreedFeeAmount: true },
           },
         },
@@ -1655,7 +1662,7 @@ export async function createMonthlyChargesForActiveStudents(
       const result = await tx.studentMonthlyCharge.createMany({
         data: students.map((student) => ({
           studentId: student.id,
-          billingMonth: billingMonthDate(parsed.data.month),
+          billingMonth,
           expectedAmount: student.enrollments.reduce(
             (total, enrollment) => total.plus(enrollment.agreedFeeAmount),
             new Prisma.Decimal(0),
@@ -1688,6 +1695,8 @@ export async function createAttendanceCarryoverCharges(
     const { user } = await secure(["ADMIN"], async () => null);
     const result = await db.$transaction(async (tx) => {
       const billingMonth = billingMonthDate(parsed.data.month);
+      const nextBillingMonth = new Date(billingMonth);
+      nextBillingMonth.setUTCMonth(nextBillingMonth.getUTCMonth() + 1);
       const sourceMonth = previousBillingMonthDate(parsed.data.month);
       const nextSourceMonth = billingMonth;
       const [eligibleEnrollments, previousPayments] = await Promise.all([
@@ -1737,7 +1746,7 @@ export async function createAttendanceCarryoverCharges(
       const students = new Set<string>();
       for (const item of grouped.values()) {
         const activeEnrollments = await tx.enrollment.findMany({
-          where: { studentId: item.studentId, status: "ACTIVE" },
+          where: { studentId: item.studentId, status: "ACTIVE", enrollmentDate: { lt: nextBillingMonth } },
           select: { agreedFeeAmount: true },
         });
         if (!activeEnrollments.length) continue;
@@ -1810,11 +1819,13 @@ async function ensureMonthlyChargeForPayment(
   month: string,
 ) {
   const billingMonth = billingMonthDate(month);
+  const nextBillingMonth = new Date(billingMonth);
+  nextBillingMonth.setUTCMonth(nextBillingMonth.getUTCMonth() + 1);
   let charge = await tx.studentMonthlyCharge.findFirst({
     where: { studentId, billingMonth },
   });
   const activeEnrollments = await tx.enrollment.findMany({
-    where: { studentId, status: "ACTIVE" },
+    where: { studentId, status: "ACTIVE", enrollmentDate: { lt: nextBillingMonth } },
     select: { agreedFeeAmount: true },
   });
   if (!activeEnrollments.length) {

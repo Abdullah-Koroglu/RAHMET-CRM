@@ -40,7 +40,10 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
 
   const [students, paymentEntries] = await Promise.all([
     db.student.findMany({
-      where: { isActive: true, enrollments: { some: { status: "ACTIVE" } } },
+      where: {
+        isActive: true,
+        enrollments: { some: { status: "ACTIVE", enrollmentDate: { lt: nextBillingMonth } } },
+      },
       include: {
         monthlyCharges: {
           where: { billingMonth },
@@ -54,7 +57,7 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
           },
         },
         enrollments: {
-          where: { status: "ACTIVE" },
+          where: { status: "ACTIVE", enrollmentDate: { lt: nextBillingMonth } },
           select: {
             agreedFeeAmount: true,
             enrollmentDate: true,
@@ -67,7 +70,10 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
     db.studentAccountEntry.findMany({
       where: {
         entryType: "PAYMENT",
-        student: { isActive: true, enrollments: { some: { status: "ACTIVE" } } },
+        student: {
+          isActive: true,
+          enrollments: { some: { status: "ACTIVE", enrollmentDate: { lt: nextBillingMonth } } },
+        },
         OR: [
           { monthlyCharge: { billingMonth } },
           {
@@ -90,9 +96,9 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
       (sum, line) => line.enrollment.status === "ACTIVE" ? sum.plus(line.amount) : sum,
       new Prisma.Decimal(0),
     );
-    // The collections screen is a live view of active courses. Historic
-    // charges from a course that was cancelled or closed must not keep a
-    // student in debt or credit for the selected month.
+    // The collections screen is a live view of active courses for the selected
+    // month. A registration starts contributing in its registration month, not
+    // retroactively in earlier months.
     const expected = derivedExpected.plus(carryoverExpected);
     const expectedConfigured = expected.greaterThan(0);
     const chargePaid = charge
