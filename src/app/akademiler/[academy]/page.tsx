@@ -22,12 +22,19 @@ const academyBySlug = {
   lise: { type: "HIGH" as AcademyType, name: "Lise Akademi" },
 };
 
-export default async function AcademyPage({ params, searchParams }: { params: Promise<{ academy: string }>; searchParams: Promise<{ month?: string | string[] }> }) {
+type PaymentStatus = "ALL" | "UNPAID" | "PAID";
+
+export default async function AcademyPage({ params, searchParams }: { params: Promise<{ academy: string }>; searchParams: Promise<{ month?: string | string[]; paymentStatus?: string | string[] }> }) {
   const academy = academyBySlug[(await params).academy as keyof typeof academyBySlug];
   if (!academy) notFound();
-  const requestedMonth = (await searchParams).month;
+  const query = await searchParams;
+  const requestedMonth = query.month;
+  const requestedPaymentStatus = query.paymentStatus;
   const currentMonth = new Date().toISOString().slice(0, 7);
   const selectedMonth = typeof requestedMonth === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth) ? requestedMonth : currentMonth;
+  const paymentStatus: PaymentStatus = requestedPaymentStatus === "PAID" || requestedPaymentStatus === "ALL"
+    ? requestedPaymentStatus
+    : "UNPAID";
   const monthStart = new Date(`${selectedMonth}-01T00:00:00.000Z`);
   const nextMonthStart = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 1));
   const monthLabel = new Intl.DateTimeFormat("tr-TR", { month: "long", year: "numeric", timeZone: "UTC" }).format(monthStart);
@@ -48,21 +55,27 @@ export default async function AcademyPage({ params, searchParams }: { params: Pr
     (total, row) => ({ fee: total.fee.plus(row.feeAmount), paid: total.paid.plus(row.paid), monthlyPaid: total.monthlyPaid.plus(row.monthlyPaid), remaining: total.remaining.plus(row.remaining) }),
     { fee: new Prisma.Decimal(0), paid: new Prisma.Decimal(0), monthlyPaid: new Prisma.Decimal(0), remaining: new Prisma.Decimal(0) },
   );
+  const unpaidThisMonth = rows.filter((row) => row.monthlyPaid.equals(0));
+  const filteredRows = rows.filter((row) => {
+    if (paymentStatus === "UNPAID") return row.monthlyPaid.equals(0);
+    if (paymentStatus === "PAID") return row.monthlyPaid.greaterThan(0);
+    return true;
+  });
   return <div className="space-y-6">
-    <PageHeader title={academy.name} description="Ders ayrımı olmadan öğrenci, veli ve toplam akademi ücretlerini yönetin." actions={canMutateOperations(user.role) ? <AcademyEnrollmentDialog academy={academy.type} academyName={academy.name} /> : undefined} />
-    <Card><CardContent className="flex flex-wrap items-end justify-between gap-3 pt-6"><div><p className="text-sm font-medium">Tahsilat ayı</p><p className="text-sm text-muted-foreground">Ödemeler, ödeme tarihine göre listelenir.</p></div><form className="flex items-end gap-2"><label className="grid gap-1 text-sm font-medium" htmlFor="payment-month">Ay<input id="payment-month" className="h-9 rounded-md border bg-background px-3 text-sm" type="month" name="month" defaultValue={selectedMonth} /></label><button className="h-9 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground" type="submit">Göster</button></form></CardContent></Card>
+    <PageHeader title={academy.name} description="Seçilen ayda ödeme yapmayan öğrencileri ve ay bazlı tahsilatları takip edin." actions={canMutateOperations(user.role) ? <AcademyEnrollmentDialog academy={academy.type} academyName={academy.name} /> : undefined} />
+    <Card><CardContent className="flex flex-wrap items-end justify-between gap-3 pt-6"><div><p className="text-sm font-medium">Tahsilat ayı</p><p className="text-sm text-muted-foreground">Ödeme durumunu seçilen aya göre filtreleyin.</p></div><form className="flex flex-wrap items-end gap-2"><label className="grid gap-1 text-sm font-medium" htmlFor="payment-month">Ay<input id="payment-month" className="h-9 rounded-md border bg-background px-3 text-sm" type="month" name="month" defaultValue={selectedMonth} /></label><label className="grid gap-1 text-sm font-medium" htmlFor="payment-status">Ödeme durumu<select id="payment-status" name="paymentStatus" defaultValue={paymentStatus} className="h-9 rounded-md border bg-background px-3 text-sm"><option value="UNPAID">Ödeme yapmayanlar</option><option value="PAID">Ödeme yapanlar</option><option value="ALL">Tümü</option></select></label><button className="h-9 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground" type="submit">Göster</button></form></CardContent></Card>
     <div className="grid gap-3 sm:grid-cols-4">
       <Summary label="Toplam kayıt ücreti" value={formatMoney(totals.fee)} />
       <Summary label={`${monthLabel} tahsilatı`} value={formatMoney(totals.monthlyPaid)} tone="text-emerald-700" />
+      <Summary label={`${monthLabel} ödeme yapmayan`} value={`${unpaidThisMonth.length} öğrenci`} tone={unpaidThisMonth.length ? "text-destructive" : "text-emerald-700"} />
       <Summary label="Tahsil edilen" value={formatMoney(totals.paid)} tone="text-emerald-700" />
-      <Summary label="Kalan borç" value={formatMoney(totals.remaining)} tone={totals.remaining.greaterThan(0) ? "text-destructive" : undefined} />
     </div>
-    <Card><CardHeader><CardTitle>Öğrenciler · {monthLabel}</CardTitle></CardHeader><CardContent><Table><TableHeader><TableRow><TableHead>Öğrenci</TableHead><TableHead>Veli</TableHead><TableHead>Sınıf</TableHead><TableHead className="text-right">Akademi ücreti</TableHead><TableHead className="text-right">Bu ay ödenen</TableHead><TableHead className="text-right">Toplam ödenen</TableHead><TableHead className="text-right">Kalan</TableHead><TableHead>Son ödeme</TableHead><TableHead className="text-right">İşlem</TableHead></TableRow></TableHeader><TableBody>{rows.map((row) => {
+    <Card><CardHeader><CardTitle>{paymentStatus === "UNPAID" ? "Ödeme yapmayan öğrenciler" : paymentStatus === "PAID" ? "Ödeme yapan öğrenciler" : "Tüm öğrenciler"} · {monthLabel}</CardTitle></CardHeader><CardContent><Table><TableHeader><TableRow><TableHead>Öğrenci</TableHead><TableHead>Veli</TableHead><TableHead>Sınıf</TableHead><TableHead className="text-right">Akademi ücreti</TableHead><TableHead className="text-right">Seçilen ay ödenen</TableHead><TableHead className="text-right">Toplam ödenen</TableHead><TableHead className="text-right">Kalan</TableHead><TableHead>Son ödeme</TableHead><TableHead className="text-right">İşlem</TableHead></TableRow></TableHeader><TableBody>{filteredRows.map((row) => {
       const guardian = row.student.guardians[0];
       const latestPayment = row.payments[0];
       const studentName = `${row.student.firstName} ${row.student.lastName}`;
       return <TableRow key={row.id}><TableCell><p className="font-medium">{studentName}</p>{row.student.phone ? <p className="text-xs text-muted-foreground">{row.student.phone}</p> : null}</TableCell><TableCell>{guardian ? <><p>{guardian.firstName} {guardian.lastName}</p><p className="text-xs text-muted-foreground">{guardian.relationship} · {guardian.phone}</p></> : <Badge variant="outline">Veli yok</Badge>}</TableCell><TableCell>{row.student.classLevel ?? "—"}</TableCell><TableCell className="text-right">{formatMoney(row.feeAmount)}</TableCell><TableCell className={row.monthlyPaid.greaterThan(0) ? "text-right font-medium text-emerald-700" : "text-right text-muted-foreground"}>{formatMoney(row.monthlyPaid)}</TableCell><TableCell className="text-right text-emerald-700">{formatMoney(row.paid)}</TableCell><TableCell className={row.remaining.greaterThan(0) ? "text-right font-medium text-destructive" : "text-right"}>{formatMoney(row.remaining)}</TableCell><TableCell>{latestPayment ? <>{formatDate(latestPayment.paidOn)}<p className="text-xs text-muted-foreground">{formatMoney(latestPayment.amount)}</p></> : "—"}</TableCell><TableCell className="text-right">{canMutateOperations(user.role) ? <div className="flex flex-wrap justify-end gap-2"><AcademyEnrollmentEditDialog academy={academy.type} academyName={academy.name} enrollmentId={row.id} student={row.student} guardian={guardian ?? null} feeAmount={row.feeAmount.toFixed(2)} /><AcademyPaymentDialog enrollmentId={row.id} studentName={studentName} />{user.role === "ADMIN" ? <AcademyEnrollmentRemoveDialog enrollmentId={row.id} studentName={studentName} /> : null}</div> : "—"}</TableCell></TableRow>;
-    })}</TableBody></Table>{!rows.length ? <p className="py-8 text-center text-sm text-muted-foreground">Henüz öğrenci kaydı yok.</p> : null}</CardContent></Card>
+    })}</TableBody></Table>{!filteredRows.length ? <p className="py-8 text-center text-sm text-muted-foreground">Seçilen ay ve ödeme durumuna uygun öğrenci yok.</p> : null}</CardContent></Card>
   </div>;
 }
 
