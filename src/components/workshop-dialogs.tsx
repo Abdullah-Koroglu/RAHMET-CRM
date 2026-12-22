@@ -1,6 +1,6 @@
 "use client";
 
-import { addWorkshopParticipant, createWorkshop, recordWorkshopPayment } from "@/app/actions";
+import { addWorkshopParticipant, createWorkshop, deleteWorkshop, recordWorkshopPayment } from "@/app/actions";
 import { ActionForm } from "@/components/action-form";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
@@ -9,6 +9,10 @@ import { Label } from "@/components/ui/label";
 
 export function CreateWorkshopDialog() {
   return <Dialog><DialogTrigger render={<Button />}>Yeni atölye / workshop</DialogTrigger><DialogContent><DialogHeader><DialogTitle>Kadınlara yönelik atölye oluştur</DialogTitle><DialogDescription>Etkinlik ücreti katılımcı eklerken otomatik gelir, isterseniz kişi bazında değiştirebilirsiniz.</DialogDescription></DialogHeader><ActionForm action={createWorkshop} className="grid gap-4"><Field label="Atölye adı" name="title" required placeholder="Örn. Seramik workshop" /><Field label="Tarih" name="eventDate" type="date" defaultValue={new Date().toISOString().slice(0, 10)} required /><Field label="Kişi başı ücret (TL)" name="defaultFeeAmount" type="number" min="0" step="0.01" required /><div className="space-y-2"><Label htmlFor="workshop-description">Açıklama</Label><Input id="workshop-description" name="description" maxLength={500} placeholder="Opsiyonel" /></div><Button type="submit">Atölyeyi oluştur</Button></ActionForm></DialogContent></Dialog>;
+}
+
+export function WorkshopDeleteDialog({ workshopId, workshopTitle }: { workshopId: string; workshopTitle: string }) {
+  return <Dialog><DialogTrigger render={<Button variant="destructive" className="w-full" />}>Sil</DialogTrigger><DialogContent><DialogHeader><DialogTitle>Atölyeyi sil</DialogTitle><DialogDescription>{workshopTitle} silinecek. Katılımcısı veya ödeme geçmişi bulunan atölyeler silinemez.</DialogDescription></DialogHeader><ActionForm action={deleteWorkshop} className="space-y-3"><input type="hidden" name="workshopId" value={workshopId} /><Button type="submit" variant="destructive" className="w-full">Atölyeyi sil</Button></ActionForm></DialogContent></Dialog>;
 }
 
 export function AddWorkshopParticipantDialog({ workshopId, defaultFeeAmount }: { workshopId: string; defaultFeeAmount: string }) {

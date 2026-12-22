@@ -159,6 +159,7 @@ const workshopSchema = z.object({
   eventDate: z.string().date(),
   defaultFeeAmount: money,
 });
+const workshopRemovalSchema = z.object({ workshopId: id });
 
 const workshopRegistrationSchema = z.object({
   workshopId: id,
@@ -536,6 +537,39 @@ export async function createWorkshop(
     redirect(`/atolyeler/${workshop.id}`);
   } catch (error) {
     return failed("createWorkshop", error, "Atölye oluşturulamadı.");
+  }
+}
+
+export async function deleteWorkshop(
+  _state: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const parsed = workshopRemovalSchema.safeParse({
+    workshopId: formValue(formData, "workshopId"),
+  });
+  if (!parsed.success) return invalid();
+  try {
+    const { user } = await secure(["ADMIN"], async () => null);
+    await db.$transaction(async (tx) => {
+      const workshop = await tx.workshop.findUniqueOrThrow({
+        where: { id: parsed.data.workshopId },
+        include: { _count: { select: { registrations: true } } },
+      });
+      if (workshop._count.registrations > 0)
+        throw new Error("WORKSHOP_HAS_REGISTRATIONS");
+      await tx.workshop.delete({ where: { id: workshop.id } });
+      await writeAudit(tx, user.id, "WORKSHOP_DELETED", "Workshop", workshop.id, {
+        title: workshop.title,
+      });
+    });
+    revalidatePath("/atolyeler");
+    return actionSuccess("Atölye silindi.");
+  } catch (error) {
+    return failed(
+      "deleteWorkshop",
+      error,
+      "Katılımcısı veya ödeme geçmişi bulunan atölye silinemez.",
+    );
   }
 }
 
