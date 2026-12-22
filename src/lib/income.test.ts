@@ -3,14 +3,55 @@ import { describe, expect, it } from "vitest";
 import { annualIncome, courseIncome, reportPeriod } from "./income";
 
 const money = (value: string) => new Prisma.Decimal(value);
-const quran = { course: { name: "Kur’an" } };
-const fiqh = { course: { name: "Fıkıh" } };
+const fee = (name: string, amount: string) => ({ id: name, course: { name }, agreedFeeAmount: money(amount) });
+const quran = fee("Kur’an", "600");
+const fiqh = fee("Fıkıh", "300");
 const student = { id: "1", firstName: "Ali", lastName: "Test", enrollments: [quran, fiqh] };
 const payment = (value: string, enrollment: typeof quran | null = null) => ({
   amount: money(value), enrollment, carryoverAllocations: [],
 });
 
 describe("income reports", () => {
+  it("uses the student's discounted fees for a pooled payment", () => {
+    const result = courseIncome([{ ...student,
+      enrollments: [fee("Bendir", "1500"), fee("Makam", "750")],
+      accountEntries: [payment("2250")],
+    }]);
+    expect(result.courses.map(({ name, amount }) => [name, amount.toString()]))
+      .toEqual([["Bendir", "1500"], ["Makam", "750"]]);
+    expect(result.courses[1].students[0].amount.toString()).toBe("750");
+    expect(result.unassigned).toHaveLength(0);
+  });
+
+  it("nets installments and reversals without counting explicit or carried fees twice", () => {
+    const result = courseIncome([{ ...student, accountEntries: [
+      payment("200", quran), payment("200"), payment("-200"), payment("300"),
+      { ...payment("475"), carryoverAllocations: [
+        { amount: money("75"), carryoverLine: { enrollment: fiqh } },
+      ] },
+    ] }]);
+    expect(result.courses.map((row) => row.amount.toString())).toEqual(["600", "375"]);
+    expect(result.unassigned).toHaveLength(0);
+  });
+
+  it("matches a unique subset but does not guess between equally priced courses", () => {
+    const result = courseIncome([
+      { ...student, enrollments: [quran, fiqh, fee("Siyer", "200")], accountEntries: [payment("800")] },
+      { ...student, id: "2", enrollments: [fiqh, fee("Siyer", "300")], accountEntries: [payment("300")] },
+    ]);
+    expect(result.courses.map((row) => row.name)).toEqual(["Kur’an", "Siyer"]);
+    expect(result.unassigned[0].id).toBe("2");
+    expect(result.unassignedTotal.toString()).toBe("300");
+  });
+
+  it("separates credit and keeps free courses out of revenue", () => {
+    const result = courseIncome([{ ...student, enrollments: [quran, fiqh, fee("Siyer", "0")],
+      accountEntries: [payment("900"), payment("300")],
+    }]);
+    expect(result.courses.map((row) => row.amount.toString())).toEqual(["600", "300"]);
+    expect(result.unassignedTotal.toString()).toBe("300");
+  });
+
   it("uses Istanbul's current month by default and rolls December into January", () => {
     const period = reportPeriod("2026-13", new Date("2026-11-30T21:10:00Z"));
     expect(period.month).toBe("2026-12");

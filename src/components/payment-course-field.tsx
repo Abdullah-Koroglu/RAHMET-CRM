@@ -10,20 +10,18 @@ export function PaymentCourseField({
   enrollmentId?: string | null;
 }) {
   const isNew = enrollmentId === undefined;
-  const selected = isNew && courses.length === 1 ? courses[0].id : enrollmentId;
   return (
     <div className="space-y-2">
       <Label htmlFor={id}>Ödemenin ait olduğu ders</Label>
       <select id={id} name="enrollmentId" className="w-full" required
-        defaultValue={selected ?? (isNew && courses.length ? "" : "unassigned")}>
-        <option disabled value="">Ders seçin</option>
+        defaultValue={enrollmentId ?? "unassigned"}>
+        <option value="unassigned">Aylık ücretlere göre otomatik dağıt</option>
         {courses.map((course) => <option key={course.id} value={course.id}>{course.name}</option>)}
-        <option value="unassigned">Ders belirtilmedi</option>
       </select>
       <p className="text-xs text-muted-foreground">
         {isNew
-          ? "Birden fazla ders için ödeme aldıysanız her dersin tutarını ayrı girin."
-          : "Ders seçimi, devreden borçlara ayrılan tutar dışında kalan ödemeyi sınıflandırır."}
+          ? "Toplu ödemeyi tek seferde girin. Yalnızca belirli bir ders için ödeme aldıysanız o dersi seçebilirsiniz."
+          : "Devreden borçlara ayrılan tutar korunur. Kalan tutar otomatik dağıtılır veya seçtiğiniz derse yazılır."}
       </p>
     </div>
   );

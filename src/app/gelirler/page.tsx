@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic";
 
 const monthName = new Intl.DateTimeFormat("tr-TR", { month: "long", timeZone: "UTC" });
 const eventDate = new Intl.DateTimeFormat("tr-TR", { dateStyle: "medium", timeZone: "UTC" });
-const course = { select: { course: { select: { name: true } } } };
+const course = { select: { id: true, course: { select: { name: true } } } };
 const columns = [
   { key: "lessons", name: "Hafta içi dersler" },
   { key: "workshops", name: "Atölyeler" },
@@ -32,7 +32,7 @@ async function loadReport(period: ReturnType<typeof reportPeriod>) {
     where: { entryType: "PAYMENT", occurredOn: yearRange },
     _sum: { amount: true },
   });
-  const [lessons, workshops, academyPayments, students] = await db.$transaction([
+  const [lessons, workshops, academyPayments, students, laterCancellations] = await db.$transaction([
     dailyLessons,
     db.workshopPayment.findMany({
       where: { paidOn: yearRange },
@@ -49,7 +49,10 @@ async function loadReport(period: ReturnType<typeof reportPeriod>) {
       where: { accountEntries: { some: payments } },
       select: {
         id: true, firstName: true, lastName: true,
-        enrollments: { ...course, where: { enrollmentDate: { lt: end } }, take: 2 },
+        enrollments: {
+          where: { enrollmentDate: { lt: end } },
+          select: { ...course.select, agreedFeeAmount: true, status: true },
+        },
         accountEntries: {
           where: payments,
           select: {
@@ -60,11 +63,28 @@ async function loadReport(period: ReturnType<typeof reportPeriod>) {
           },
         },
       },
+      orderBy: [{ firstName: "asc" }, { lastName: "asc" }],
+    }),
+    db.auditLog.findMany({
+      where: {
+        action: { in: ["ENROLLMENT_CANCELLED", "STUDENT_ENROLLMENT_CANCELLED", "CONVERTED_PRE_REGISTRATION_CANCELLED"] },
+        createdAt: { gte: new Date(`${end.toISOString().slice(0, 10)}T00:00:00+03:00`) },
+      },
+      select: { action: true, entityId: true, metadata: true },
     }),
   ], { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  const cancelledLater = new Set(laterCancellations.map(({ action, entityId, metadata }) => {
+    if (action !== "CONVERTED_PRE_REGISTRATION_CANCELLED") return entityId;
+    return metadata && typeof metadata === "object" && !Array.isArray(metadata)
+      ? metadata.enrollmentId : null;
+  }));
   return {
     ...annualIncome(lessons, workshops, academyPayments, start.getUTCMonth()),
-    ...courseIncome(students),
+    ...courseIncome(students.map((student) => ({
+      ...student,
+      enrollments: student.enrollments.filter((e) =>
+        student.enrollments.length === 1 || e.status === "ACTIVE" || cancelledLater.has(e.id)),
+    }))),
   };
 }
 
@@ -122,17 +142,32 @@ export default async function IncomePage({ searchParams }: {
       </div>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         <IncomeGroup title="Hafta içi dersler" amount={selected.lessons} icon={BookOpen}>
-          {courses.map((row) => <IncomeLine key={row.name} amount={row.amount}>{row.name}</IncomeLine>)}
+          {courses.map((row) => (
+            <details key={row.name} className="py-3">
+              <summary className="cursor-pointer">
+                <span className="float-right ml-2 font-medium tabular-nums">{formatMoney(row.amount)}</span>
+                {row.name}
+              </summary>
+              <div className="mt-2 divide-y pl-4 text-xs text-muted-foreground">
+                {row.students.map((student) => (
+                  <IncomeLine key={student.id} amount={student.amount}>
+                    <Link className="hover:underline" href={`/ogrenciler/${student.id}?entryType=PAYMENT#hareketler`}>{student.name}</Link>
+                  </IncomeLine>
+                ))}
+              </div>
+            </details>
+          ))}
           {!courses.length && !unassigned.length ? empty : null}
           {unassigned.length ? (
             <details className="py-3">
               <summary className="cursor-pointer font-medium text-amber-800">
-                Dersi belirsiz ({unassigned.length}) · {formatMoney(unassignedTotal)}
+                Derslere dağıtılmayan ({unassigned.length}) · {formatMoney(unassignedTotal)}
               </summary>
               <p className="pt-2 text-xs text-muted-foreground">Yönetici, öğrenci kartındaki Hesap hareketleri bölümünden ödemeyi düzenleyip ders seçebilir.</p>
               {unassigned.map((row) => (
                 <IncomeLine key={row.id} amount={row.amount}>
                   <Link className="underline underline-offset-4" href={`/ogrenciler/${row.id}?entryType=PAYMENT#hareketler`}>{row.name}</Link>
+                  <p className="text-xs text-muted-foreground">{row.reason}</p>
                 </IncomeLine>
               ))}
             </details>
@@ -155,7 +190,7 @@ export default async function IncomePage({ searchParams }: {
         </IncomeGroup>
       </div>
       <p className="text-sm text-muted-foreground">
-        Devreden borç ödemeleri ilgili derste gösterilir. Ders seçilmemişse ve ay sonuna kadar öğrencinin tek ders kaydı varsa ödeme o derse yazılır. Dersi belirsiz tutarlar hafta içi derslerin toplamına dahildir.
+        Öğrenci bazında tutarları görmek için ders adına tıklayın. Toplu ödemeler öğrenciye özel ücretlere göre dağıtılır. Kısmi ödemeler tek bir eşleşme varsa ilgili derslere yazılır. Dağıtılmayan tutarlar da hafta içi derslerin toplamına dahildir.
       </p>
       <Card>
         <CardHeader>

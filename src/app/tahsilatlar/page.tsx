@@ -179,7 +179,7 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
       <Table><TableHeader><TableRow><TableHead>Öğrenci</TableHead><TableHead>Ödeme tarihi</TableHead><TableHead>İlgili ay</TableHead><TableHead className="text-right">Tutar</TableHead><TableHead className="text-right">İşlem</TableHead></TableRow></TableHeader>
         <TableBody>{filteredPayments.map((entry) => <TableRow key={entry.id}>
           <TableCell><Link className="font-medium hover:underline" href={`/ogrenciler/${entry.student.id}`}>{entry.student.firstName} {entry.student.lastName}</Link>
-            <p className="text-xs text-muted-foreground">{entry.enrollment?.course.name ?? "Ders belirtilmedi"}</p>
+            <p className="text-xs text-muted-foreground">{entry.enrollment?.course.name ?? "Aylık ders ödemesi"}</p>
           </TableCell>
           <TableCell>{formatDate(entry.occurredOn)}</TableCell><TableCell>{entry.monthlyCharge?.billingMonth.toISOString().slice(0, 7) ?? entry.occurredOn.toISOString().slice(0, 7)}</TableCell><TableCell className={entry.amount.greaterThanOrEqualTo(0) ? "text-right font-medium text-emerald-700" : "text-right font-medium text-destructive"}>{formatMoney(entry.amount)}</TableCell>
           <TableCell className="text-right">{user.role === "ADMIN" && entry.amount.greaterThan(0) ? (

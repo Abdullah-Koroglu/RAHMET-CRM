@@ -15,12 +15,14 @@ export function reportPeriod(input: string, now = new Date()) {
   };
 }
 
-type Course = { course: { name: string } };
+type Course = { id: string; course: { name: string } };
+type Fee = Course & { agreedFeeAmount: Prisma.Decimal };
+type StudentAmount = { id: string; name: string; amount: Prisma.Decimal };
 type StudentPayments = {
   id: string;
   firstName: string;
   lastName: string;
-  enrollments: Course[];
+  enrollments: Fee[];
   accountEntries: {
     amount: Prisma.Decimal;
     enrollment: Course | null;
@@ -28,31 +30,88 @@ type StudentPayments = {
   }[];
 };
 
+// Match only a unique combination of whole outstanding fees. Two equally
+// priced courses must not be resolved by database order.
+function matchingFees(fees: Fee[], amount: Prisma.Decimal) {
+  if (fees.length === 1) return [{ ...fees[0], agreedFeeAmount: amount }];
+  const matches: Fee[][] = [];
+  const path: Fee[] = [];
+  function visit(start: number, remaining: Prisma.Decimal) {
+    if (remaining.isZero()) {
+      matches.push([...path]);
+      return;
+    }
+    for (let i = start; i < fees.length && matches.length < 2; i++) {
+      if (fees[i].agreedFeeAmount.gt(remaining)) continue;
+      path.push(fees[i]);
+      visit(i + 1, remaining.minus(fees[i].agreedFeeAmount));
+      path.pop();
+    }
+  }
+  // Bound the search for unusual enrollment counts. Full payments never
+  // require a search.
+  if (fees.length <= 16) visit(0, amount);
+  return matches.length === 1 ? matches[0] : [];
+}
+
 export function courseIncome(students: StudentPayments[]) {
-  const courses = new Map<string, Prisma.Decimal>();
-  const unassigned = [];
-  const add = (name: string, amount: Prisma.Decimal) =>
-    courses.set(name, (courses.get(name) ?? zero()).plus(amount));
+  const courses = new Map<string, { name: string; amount: Prisma.Decimal; students: StudentAmount[] }>();
+  const unassigned: (StudentAmount & { reason: string })[] = [];
 
   for (const student of students) {
-    let unknown = zero();
-    const onlyCourse = student.enrollments.length === 1 ? student.enrollments[0] : null;
+    const person = { id: student.id, name: `${student.firstName} ${student.lastName}` };
+    const totals = new Map<string, Prisma.Decimal>();
+    const add = (name: string, amount: Prisma.Decimal) =>
+      totals.set(name, (totals.get(name) ?? zero()).plus(amount));
+    const specified = new Map<string, Prisma.Decimal>();
+    let pooled = zero();
     for (const payment of student.accountEntries) {
       let remainder = payment.amount;
       for (const part of payment.carryoverAllocations) {
         add(part.carryoverLine.enrollment.course.name, part.amount);
         remainder = remainder.minus(part.amount);
       }
-      const target = payment.enrollment ?? onlyCourse;
-      if (target) add(target.course.name, remainder);
-      else unknown = unknown.plus(remainder);
+      if (payment.enrollment) {
+        const { id, course } = payment.enrollment;
+        add(course.name, remainder);
+        specified.set(id, (specified.get(id) ?? zero()).plus(remainder));
+      } else {
+        pooled = pooled.plus(remainder);
+      }
     }
-    if (!unknown.isZero()) {
-      unassigned.push({ id: student.id, name: `${student.firstName} ${student.lastName}`, amount: unknown });
+
+    // Net installments and cancellations first. Carryover payments have
+    // already been attributed and do not reduce this month's course fees.
+    const fees = student.enrollments.map((e) => ({
+      ...e, agreedFeeAmount: e.agreedFeeAmount.minus(specified.get(e.id) ?? zero()),
+    })).filter((e) => e.agreedFeeAmount.gt(0));
+    const due = fees.reduce((sum, e) => sum.plus(e.agreedFeeAmount), zero());
+    let reason = "Ders seçimi gerekli";
+    if (!student.enrollments.length) reason = "Ders kaydı yok";
+    else if (pooled.gt(due)) reason = "Aylık ücreti aşan tutar";
+    // Keep an unambiguous single-course receipt on that course, including
+    // advances and payments for a registration that has since ended.
+    if (student.enrollments.length === 1 && student.enrollments[0].agreedFeeAmount.gt(0)) {
+      add(student.enrollments[0].course.name, pooled);
+      pooled = zero();
+    } else if (pooled.gt(0)) {
+      const matched = pooled.gte(due) ? fees : matchingFees(fees, pooled);
+      for (const fee of matched) {
+        add(fee.course.name, fee.agreedFeeAmount);
+        pooled = pooled.minus(fee.agreedFeeAmount);
+      }
+    }
+    if (!pooled.isZero()) unassigned.push({ ...person, amount: pooled, reason });
+    for (const [name, amount] of totals) {
+      if (amount.isZero()) continue;
+      const row = courses.get(name) ?? { name, amount: zero(), students: [] as StudentAmount[] };
+      row.amount = row.amount.plus(amount);
+      row.students.push({ ...person, amount });
+      courses.set(name, row);
     }
   }
   return {
-    courses: Array.from(courses, ([name, amount]) => ({ name, amount }))
+    courses: [...courses.values()]
       .filter(({ amount }) => !amount.isZero())
       .sort((a, b) => b.amount.comparedTo(a.amount)),
     unassigned,
