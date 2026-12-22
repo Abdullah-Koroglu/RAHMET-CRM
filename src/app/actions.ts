@@ -33,7 +33,10 @@ const money = z
   .trim()
   .regex(/^\d{1,9}(?:\.\d{1,2})?$/)
   .transform((value) => new Prisma.Decimal(value));
+const paymentCourse = z.union([id, z.literal("unassigned"), z.literal("")])
+  .transform((value) => !value || value === "unassigned" ? null : value);
 const paymentChangeSchema = z.object({
+  enrollmentId: paymentCourse,
   entryId: id,
   studentId: id,
   amount: money,
@@ -503,6 +506,7 @@ export async function recordAcademyPayment(
     });
     revalidatePath("/akademiler");
     revalidatePath(`/akademiler/${academySlug(academy)}`);
+    revalidatePath("/gelirler");
     return actionSuccess("Akademi ödemesi kaydedildi.");
   } catch (error) {
     return failed("recordAcademyPayment", error, "Ödeme kaydedilemedi.");
@@ -637,6 +641,7 @@ export async function recordWorkshopPayment(
     });
     revalidatePath(`/atolyeler/${workshopId}`);
     revalidatePath("/atolyeler");
+    revalidatePath("/gelirler");
     return actionSuccess("Atölye ödemesi kaydedildi.");
   } catch (error) {
     return failed("recordWorkshopPayment", error, "Ödeme kaydedilemedi.");
@@ -1361,6 +1366,7 @@ const attendanceSchema = z.object({
 });
 const billingMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const paymentSchema = z.object({
+  enrollmentId: paymentCourse,
   studentId: id,
   paymentRequestId: id,
   amount: money,
@@ -1818,11 +1824,15 @@ export async function createAttendanceCarryoverCharges(
 
 async function allocatePaymentToCarryoverLines(
   tx: Prisma.TransactionClient,
-  payment: { id: string; monthlyChargeId: string | null; amount: Prisma.Decimal },
+  payment: { id: string; monthlyChargeId: string | null; amount: Prisma.Decimal; enrollmentId: string | null },
 ) {
   if (!payment.monthlyChargeId || !payment.amount.greaterThan(0)) return;
   const lines = await tx.studentMonthlyCarryoverLine.findMany({
-    where: { monthlyChargeId: payment.monthlyChargeId, amount: { gt: 0 } },
+    where: {
+      monthlyChargeId: payment.monthlyChargeId,
+      enrollmentId: payment.enrollmentId ?? undefined,
+      amount: { gt: 0 },
+    },
     include: { paymentAllocations: { select: { amount: true } } },
     orderBy: [{ sourceMonth: "asc" }, { createdAt: "asc" }],
   });
@@ -1901,11 +1911,27 @@ async function ensureMonthlyChargeForPayment(
   return charge;
 }
 
+async function validatePaymentCourse(
+  tx: Prisma.TransactionClient,
+  { studentId, enrollmentId, paidOn }: { studentId: string; enrollmentId: string | null; paidOn: string },
+  activeOnly: boolean,
+) {
+  if (!enrollmentId) return;
+  const nextMonth = billingMonthDate(paidOn.slice(0, 7));
+  nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
+  const enrollment = await tx.enrollment.findFirst({
+    where: { id: enrollmentId, studentId, status: activeOnly ? "ACTIVE" : undefined, enrollmentDate: { lt: nextMonth } },
+    select: { id: true },
+  });
+  if (!enrollment) throw new Error("INVALID_PAYMENT_COURSE");
+}
+
 export async function recordStudentPayment(
   _state: ActionState,
   formData: FormData,
 ): Promise<ActionState> {
   const parsed = paymentSchema.safeParse({
+    enrollmentId: formValue(formData, "enrollmentId"),
     studentId: formValue(formData, "studentId"),
     paymentRequestId: formValue(formData, "paymentRequestId"),
     amount: formValue(formData, "amount"),
@@ -1923,6 +1949,7 @@ export async function recordStudentPayment(
       const alreadyRecorded = await tx.studentAccountEntry.findUnique({
         where: { paymentRequestId },
         select: {
+          enrollmentId: true,
           studentId: true,
           amount: true,
           occurredOn: true,
@@ -1931,6 +1958,7 @@ export async function recordStudentPayment(
       });
       if (alreadyRecorded) {
         const isSamePayment =
+          alreadyRecorded.enrollmentId === parsed.data.enrollmentId &&
           alreadyRecorded.studentId === parsed.data.studentId &&
           alreadyRecorded.amount.equals(parsed.data.amount) &&
           alreadyRecorded.occurredOn.toISOString().slice(0, 10) === parsed.data.paidOn &&
@@ -1941,6 +1969,7 @@ export async function recordStudentPayment(
         // Preserve duplicate-submit protection, but do not block a distinct payment.
         paymentRequestId = randomUUID();
       }
+      await validatePaymentCourse(tx, parsed.data, true);
       await tx.student.findUniqueOrThrow({ where: { id: parsed.data.studentId } });
       const charge = await ensureMonthlyChargeForPayment(
         tx,
@@ -1952,6 +1981,7 @@ export async function recordStudentPayment(
         data: {
           studentId: parsed.data.studentId,
           monthlyChargeId: charge?.id,
+          enrollmentId: parsed.data.enrollmentId,
           paymentRequestId,
           entryType: "PAYMENT",
           amount: parsed.data.amount,
@@ -1971,6 +2001,7 @@ export async function recordStudentPayment(
         {
           studentId: parsed.data.studentId,
           monthlyChargeId: charge?.id ?? null,
+          enrollmentId: entry.enrollmentId,
           month: paymentMonth,
           amount: parsed.data.amount.toString(),
           paidOn: parsed.data.paidOn,
@@ -1982,8 +2013,11 @@ export async function recordStudentPayment(
     revalidatePath(`/ogrenciler/${parsed.data.studentId}`);
     revalidatePath("/ogrenciler");
     revalidatePath("/tahsilatlar");
+    revalidatePath("/gelirler");
     return actionSuccess("Ödeme kaydedildi ve ödeme tarihinin ait olduğu ayın tahakkukuna bağlandı.");
   } catch (error) {
+    if (error instanceof Error && error.message === "INVALID_PAYMENT_COURSE")
+      return actionError("Ödeme ayı için öğrencinin geçerli bir dersini seçin.");
     if (
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2002"
@@ -2079,6 +2113,7 @@ export async function updateStudentPayment(
   formData: FormData,
 ): Promise<ActionState> {
   const parsed = paymentChangeSchema.safeParse({
+    enrollmentId: formValue(formData, "enrollmentId"),
     entryId: formValue(formData, "entryId"),
     studentId: formValue(formData, "studentId"),
     amount: formValue(formData, "amount"),
@@ -2096,28 +2131,31 @@ export async function updateStudentPayment(
           amount: { gt: 0 },
         },
       });
-      const paymentMonth = parsed.data.paidOn.slice(0, 7);
-      const charge = await ensureMonthlyChargeForPayment(
-        tx,
-        user.id,
-        payment.studentId,
-        paymentMonth,
-      );
+      const reversed = await tx.auditLog.findFirst({
+        where: { action: "STUDENT_PAYMENT_REVERSED", metadata: { path: ["reversalOfEntryId"], equals: payment.id } },
+      });
+      if (reversed) throw new Error("PAYMENT_ALREADY_REVERSED");
+      await validatePaymentCourse(tx, parsed.data, false);
+      const dateChanged = parsed.data.paidOn !== payment.occurredOn.toISOString().slice(0, 10);
+      const amountChanged = !payment.amount.equals(parsed.data.amount);
+      const charge = dateChanged || amountChanged
+        ? await ensureMonthlyChargeForPayment(tx, user.id, payment.studentId, parsed.data.paidOn.slice(0, 7))
+        : null;
       const updated = await tx.studentAccountEntry.update({
         where: { id: payment.id },
         data: {
           amount: parsed.data.amount,
           occurredOn: new Date(parsed.data.paidOn),
-          monthlyChargeId: charge?.id ?? null,
+          enrollmentId: parsed.data.enrollmentId,
+          monthlyChargeId: charge?.id ?? payment.monthlyChargeId,
         },
       });
-      const hadCarryoverAllocation = await tx.studentCarryoverPaymentAllocation.count({
-        where: { paymentEntryId: payment.id },
-      });
-      await tx.studentCarryoverPaymentAllocation.deleteMany({
-        where: { paymentEntryId: payment.id },
-      });
-      if (hadCarryoverAllocation) await allocatePaymentToCarryoverLines(tx, updated);
+      if (dateChanged || amountChanged) {
+        const removed = await tx.studentCarryoverPaymentAllocation.deleteMany({
+          where: { paymentEntryId: payment.id },
+        });
+        if (removed.count) await allocatePaymentToCarryoverLines(tx, updated);
+      }
       await writeAudit(
         tx,
         user.id,
@@ -2127,6 +2165,8 @@ export async function updateStudentPayment(
         {
           studentId: parsed.data.studentId,
           previousAmount: payment.amount.toString(),
+          previousEnrollmentId: payment.enrollmentId,
+          enrollmentId: updated.enrollmentId,
           previousPaidOn: payment.occurredOn.toISOString().slice(0, 10),
           amount: updated.amount.toString(),
           paidOn: parsed.data.paidOn,
@@ -2136,8 +2176,13 @@ export async function updateStudentPayment(
     revalidatePath(`/ogrenciler/${parsed.data.studentId}`);
     revalidatePath("/ogrenciler");
     revalidatePath("/tahsilatlar");
+    revalidatePath("/gelirler");
     return actionSuccess("Ödeme güncellendi.");
   } catch (error) {
+    if (error instanceof Error && error.message === "INVALID_PAYMENT_COURSE")
+      return actionError("Ödeme ayı için öğrencinin geçerli bir dersini seçin.");
+    if (error instanceof Error && error.message === "PAYMENT_ALREADY_REVERSED")
+      return actionError("İptal edilmiş ödeme düzenlenemez.");
     return failed("updateStudentPayment", error, "Ödeme güncellenemedi.");
   }
 }
@@ -2173,6 +2218,7 @@ export async function reverseStudentPayment(
         data: {
           studentId: payment.studentId,
           monthlyChargeId: payment.monthlyChargeId,
+          enrollmentId: payment.enrollmentId,
           entryType: "PAYMENT",
           amount: payment.amount.negated(),
           // An cancellation offsets the payment in the same monthly report,
@@ -2200,6 +2246,7 @@ export async function reverseStudentPayment(
     revalidatePath(`/ogrenciler/${parsed.data.studentId}`);
     revalidatePath("/ogrenciler");
     revalidatePath("/tahsilatlar");
+    revalidatePath("/gelirler");
     return actionSuccess("Ödeme iptal edildi; bakiyeye ters kayıt işlendi.");
   } catch (error) {
     return failed("reverseStudentPayment", error, "Ödeme iptal edilemedi.");

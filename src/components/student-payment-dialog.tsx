@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { recordStudentPayment } from "@/app/actions";
 import { ActionForm } from "@/components/action-form";
+import { PaymentCourseField, type PaymentCourse } from "@/components/payment-course-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,6 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 
 export function StudentPaymentDialog({
+  courses,
   studentId,
   studentName,
   currentMonth,
@@ -24,6 +26,7 @@ export function StudentPaymentDialog({
   studentId: string;
   studentName: string;
   currentMonth: string;
+  courses: PaymentCourse[];
 }) {
   const [paidOn, setPaidOn] = useState(`${currentMonth}-01`);
   const renewPaymentRequestId = (event: FormEvent<HTMLFormElement>) => {
@@ -48,6 +51,7 @@ export function StudentPaymentDialog({
             <input type="hidden" name="studentId" value={studentId} />
             <input type="hidden" name="paymentRequestId" defaultValue={crypto.randomUUID()} />
             <input type="hidden" name="month" value={paidOn.slice(0, 7)} />
+            <PaymentCourseField id={`student-course-${studentId}`} courses={courses} />
             <div className="space-y-2">
               <Label htmlFor={`student-payment-amount-${studentId}`}>Tutar (TL)</Label>
               <Input id={`student-payment-amount-${studentId}`} name="amount" type="number" min="0.01" step="0.01" inputMode="decimal" required />

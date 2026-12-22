@@ -59,6 +59,7 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
         enrollments: {
           where: { status: "ACTIVE", enrollmentDate: { lt: nextBillingMonth } },
           select: {
+            id: true,
             agreedFeeAmount: true,
             enrollmentDate: true,
             course: { select: { name: true } },
@@ -82,7 +83,14 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
           },
         ],
       },
-      include: { student: true, monthlyCharge: true },
+      include: {
+        student: { select: {
+          id: true, firstName: true, lastName: true,
+          enrollments: { select: { id: true, course: { select: { name: true, academicYear: { select: { displayName: true } } } } } },
+        } },
+        enrollment: { select: { course: { select: { name: true } } } },
+        monthlyCharge: true,
+      },
       orderBy: [{ occurredOn: "desc" }, { createdAt: "desc" }],
     }),
   ]);
@@ -163,16 +171,22 @@ export default async function CollectionsPage({ searchParams }: { searchParams: 
         <TableBody>{filteredRows.map((row) => <TableRow key={row.id}>
           <TableCell><Link className="font-medium hover:underline" href={`/ogrenciler/${row.id}`}>{row.firstName} {row.lastName}</Link><div className="mt-1 space-y-0.5 text-xs text-muted-foreground">{row.enrollments.map((enrollment) => <p key={enrollment.course.name}>Kayıt · {enrollment.course.name}: {formatDate(enrollment.enrollmentDate)}</p>)}{row.charge?.carryoverLines.filter((line) => line.enrollment.status === "ACTIVE").map((line) => { const paidAmount = line.paymentAllocations.reduce((sum, allocation) => sum.plus(allocation.amount), new Prisma.Decimal(0)); const remainingAmount = Prisma.Decimal.max(new Prisma.Decimal(0), line.amount.minus(paidAmount)); return <p key={line.id} className={remainingAmount.equals(0) ? "text-emerald-700" : "text-amber-700"}>Devreden · {line.enrollment.course.name}: {line.sourceMonth.toISOString().slice(0, 7)} · {line.lessonCount} ders × {formatMoney(line.unitAmount)} = {formatMoney(line.amount)} · {remainingAmount.equals(0) ? "Ödendi" : paidAmount.greaterThan(0) ? `Ödenen ${formatMoney(paidAmount)} · Kalan ${formatMoney(remainingAmount)}` : `Kalan ${formatMoney(remainingAmount)}`}</p>; })}{row.paymentEntriesForMonth.length ? row.paymentEntriesForMonth.map((entry) => <p key={entry.id}>Ödeme · {formatDate(entry.occurredOn)}: {formatMoney(entry.amount)}</p>) : <p>Ödeme · Bu ay kayıt yok</p>}</div>{!row.expectedConfigured ? <p className="text-xs text-amber-700">Aktif ders ücreti tanımlı değil; borç hesaplanmadı.</p> : null}{row.directPaid.greaterThan(0) ? <p className="text-xs text-muted-foreground">Tahakkuksuz ödeme: {formatMoney(row.directPaid)}</p> : null}{row.credit.greaterThan(0) ? <p className="text-xs text-emerald-700">Fazla ödeme: {formatMoney(row.credit)}</p> : null}</TableCell>
           <TableCell className="text-right">{row.expectedConfigured ? formatMoney(row.expected) : "—"}</TableCell><TableCell className="text-right text-emerald-700">{formatMoney(row.paid)}</TableCell><TableCell className={row.remaining.greaterThan(0) ? "text-right font-medium text-destructive" : "text-right font-medium text-emerald-700"}>{!row.expectedConfigured ? "—" : row.remaining.greaterThan(0) ? `Kalan ${formatMoney(row.remaining)}` : "Ödendi"}</TableCell>
-          <TableCell className="text-right">{canMutateOperations(user.role) ? <MonthlyPaymentDialog studentId={row.id} studentName={`${row.firstName} ${row.lastName}`} month={month} today={paymentDate} /> : null}</TableCell>
+          <TableCell className="text-right">{canMutateOperations(user.role) ? <MonthlyPaymentDialog courses={row.enrollments.map(({ id, course }) => ({ id, name: course.name }))} studentId={row.id} studentName={`${row.firstName} ${row.lastName}`} month={month} today={paymentDate} /> : null}</TableCell>
         </TableRow>)}</TableBody></Table>
       {!filteredRows.length ? <p className="py-8 text-center text-sm text-muted-foreground">Seçilen ay ve filtrelere uygun aktif öğrenci bulunamadı.</p> : null}
     </CardContent></Card>
     <Card><CardHeader><CardTitle>Ayın tahsilat kayıtları</CardTitle></CardHeader><CardContent>
       <Table><TableHeader><TableRow><TableHead>Öğrenci</TableHead><TableHead>Ödeme tarihi</TableHead><TableHead>İlgili ay</TableHead><TableHead className="text-right">Tutar</TableHead><TableHead className="text-right">İşlem</TableHead></TableRow></TableHeader>
         <TableBody>{filteredPayments.map((entry) => <TableRow key={entry.id}>
-          <TableCell><Link className="font-medium hover:underline" href={`/ogrenciler/${entry.student.id}`}>{entry.student.firstName} {entry.student.lastName}</Link></TableCell>
+          <TableCell><Link className="font-medium hover:underline" href={`/ogrenciler/${entry.student.id}`}>{entry.student.firstName} {entry.student.lastName}</Link>
+            <p className="text-xs text-muted-foreground">{entry.enrollment?.course.name ?? "Ders belirtilmedi"}</p>
+          </TableCell>
           <TableCell>{formatDate(entry.occurredOn)}</TableCell><TableCell>{entry.monthlyCharge?.billingMonth.toISOString().slice(0, 7) ?? entry.occurredOn.toISOString().slice(0, 7)}</TableCell><TableCell className={entry.amount.greaterThanOrEqualTo(0) ? "text-right font-medium text-emerald-700" : "text-right font-medium text-destructive"}>{formatMoney(entry.amount)}</TableCell>
-          <TableCell className="text-right">{user.role === "ADMIN" && entry.amount.greaterThan(0) ? <PaymentActionsDialog entryId={entry.id} studentId={entry.studentId} amount={entry.amount.toString()} paidOn={entry.occurredOn.toISOString().slice(0, 10)} /> : entry.amount.lessThan(0) ? <span className="text-muted-foreground">İptal kaydı</span> : "—"}</TableCell>
+          <TableCell className="text-right">{user.role === "ADMIN" && entry.amount.greaterThan(0) ? (
+            <PaymentActionsDialog entryId={entry.id} studentId={entry.studentId} amount={entry.amount.toString()}
+              paidOn={entry.occurredOn.toISOString().slice(0, 10)} enrollmentId={entry.enrollmentId}
+              courses={entry.student.enrollments.map(({ id, course }) => ({ id, name: `${course.name} · ${course.academicYear.displayName}` }))} />
+          ) : entry.amount.lessThan(0) ? <span className="text-muted-foreground">İptal kaydı</span> : "—"}</TableCell>
         </TableRow>)}</TableBody></Table>
       {!filteredPayments.length ? <p className="py-8 text-center text-sm text-muted-foreground">Bu ay için tahsilat kaydı yok.</p> : null}
     </CardContent></Card>

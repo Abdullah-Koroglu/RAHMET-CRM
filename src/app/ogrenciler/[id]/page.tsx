@@ -105,6 +105,9 @@ export default async function StudentDetailPage({
     },
   });
   if (!student) notFound();
+  const paymentCourses = student.enrollments.map(({ id, course, status }) => ({
+    id, name: `${course.name} · ${course.academicYear.displayName}`, active: status === "ACTIVE",
+  }));
   const reversalAudits = await db.auditLog.findMany({
     where: { action: "STUDENT_PAYMENT_REVERSED" },
     select: { metadata: true },
@@ -461,6 +464,7 @@ export default async function StudentDetailPage({
             {canMutateOperations(user.role) ? (
               <div className="border-t pt-4">
                 <StudentPaymentDialog
+                  courses={paymentCourses.filter((course) => course.active)}
                   studentId={student.id}
                   studentName={`${student.firstName} ${student.lastName}`}
                   currentMonth={new Date().toISOString().slice(0, 7)}
@@ -471,7 +475,7 @@ export default async function StudentDetailPage({
         </Card>
         <Card>
           <CardHeader>
-            <CardTitle>Hesap hareketleri</CardTitle>
+            <CardTitle id="hareketler">Hesap hareketleri</CardTitle>
           </CardHeader>
           <CardContent>
             <form className="mb-5 flex flex-wrap items-end gap-3">
@@ -537,6 +541,7 @@ export default async function StudentDetailPage({
                         : entry.entryType === "SESSION_REVERSAL"
                           ? `${entry.enrollment?.course.name ?? "Ders"} · oturum iptali`
                           : `${entry.enrollment?.course.name ?? "Ders"} · gerçekleşen oturum`}
+                      {entry.entryType === "PAYMENT" && entry.enrollment ? ` · ${entry.enrollment.course.name}` : null}
                       {entry.note ? <p className="text-xs text-muted-foreground">{entry.note}</p> : null}
                     </TableCell>
                     <TableCell
@@ -554,6 +559,8 @@ export default async function StudentDetailPage({
                       entry.amount.greaterThan(0) &&
                       !reversedPaymentIds.has(entry.id) ? (
                         <PaymentActionsDialog
+                          courses={paymentCourses}
+                          enrollmentId={entry.enrollmentId}
                           entryId={entry.id}
                           studentId={student.id}
                           amount={entry.amount.toString()}

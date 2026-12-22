@@ -2,6 +2,7 @@
 
 import { reverseStudentPayment, updateStudentPayment } from "@/app/actions";
 import { ActionForm } from "@/components/action-form";
+import { PaymentCourseField, type PaymentCourse } from "@/components/payment-course-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,6 +16,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
 export function PaymentActionsDialog({
+  courses,
+  enrollmentId,
   entryId,
   studentId,
   amount,
@@ -24,6 +27,8 @@ export function PaymentActionsDialog({
   studentId: string;
   amount: string;
   paidOn: string;
+  courses: PaymentCourse[];
+  enrollmentId: string | null;
 }) {
   return (
     <Dialog>
@@ -34,10 +39,11 @@ export function PaymentActionsDialog({
         <DialogHeader>
           <DialogTitle>Ödemeyi düzenle</DialogTitle>
           <DialogDescription>
-            Tutar veya tarih hatalıysa güncelleyin. İptal, kaydı silmez; bakiye için ters ödeme kaydı oluşturur.
+            Dersi, tutarı veya tarihi güncelleyin. İptal işlemi ters ödeme kaydı oluşturur.
           </DialogDescription>
         </DialogHeader>
         <ActionForm action={updateStudentPayment} className="space-y-3">
+          <PaymentCourseField id={`edit-course-${entryId}`} courses={courses} enrollmentId={enrollmentId} />
           <input type="hidden" name="entryId" value={entryId} />
           <input type="hidden" name="studentId" value={studentId} />
           <div className="space-y-2">

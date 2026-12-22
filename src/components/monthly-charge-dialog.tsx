@@ -9,6 +9,7 @@ import {
   upsertStudentMonthlyCharge,
 } from "@/app/actions";
 import { ActionForm } from "@/components/action-form";
+import { PaymentCourseField, type PaymentCourse } from "@/components/payment-course-field";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -64,6 +65,7 @@ export function MonthlyChargeDialog({
 }
 
 export function MonthlyPaymentDialog({
+  courses,
   studentId,
   studentName,
   month,
@@ -73,6 +75,7 @@ export function MonthlyPaymentDialog({
   studentName: string;
   month: string;
   today: string;
+  courses: PaymentCourse[];
 }) {
   const renewPaymentRequestId = (event: FormEvent<HTMLFormElement>) => {
     const field = event.currentTarget.elements.namedItem("paymentRequestId");
@@ -92,6 +95,7 @@ export function MonthlyPaymentDialog({
           <input type="hidden" name="studentId" value={studentId} />
           <input type="hidden" name="paymentRequestId" defaultValue={crypto.randomUUID()} />
           <input type="hidden" name="month" value={month} />
+          <PaymentCourseField id={`monthly-course-${studentId}`} courses={courses} />
           <div className="space-y-2">
             <Label htmlFor={`monthly-payment-amount-${studentId}`}>Alınan ödeme (TL)</Label>
             <Input id={`monthly-payment-amount-${studentId}`} name="amount" type="number" min="0.01" step="0.01" required />
