@@ -1214,6 +1214,56 @@ export async function convertPreRegistration(
   }
 }
 
+export async function updateEnrollmentFee(
+  _state: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const parsed = z.object({ enrollmentId: id, amount: money }).safeParse({
+    enrollmentId: formValue(formData, "enrollmentId"),
+    amount: formValue(formData, "amount").replace(",", "."),
+  });
+  if (!parsed.success) return invalid();
+
+  try {
+    const { user } = await secure(["ADMIN", "OPERATOR"], async () => null);
+    const { enrollmentId, amount } = parsed.data;
+    const result = await db.$transaction(async (tx) => {
+      const enrollment = await tx.enrollment.findUnique({
+        where: { id: enrollmentId },
+        select: {
+          status: true,
+          studentId: true,
+          agreedFeeAmount: true,
+          course: { select: { studentFeeAmount: true } },
+        },
+      });
+      if (enrollment?.status !== "ACTIVE") return null;
+      if (amount.gt(enrollment.course.studentFeeAmount)) return "ABOVE_STANDARD";
+      if (!amount.eq(enrollment.agreedFeeAmount)) {
+        await tx.enrollment.update({
+          where: { id: enrollmentId, status: "ACTIVE", agreedFeeAmount: enrollment.agreedFeeAmount },
+          data: { agreedFeeAmount: amount },
+        });
+        await syncAutomaticMonthlyChargesForStudent(tx, user.id, enrollment.studentId);
+        await writeAudit(tx, user.id, "ENROLLMENT_FEE_UPDATED", "Enrollment", enrollmentId, {
+          previousAmount: enrollment.agreedFeeAmount.toFixed(2),
+          amount: amount.toFixed(2),
+        });
+      }
+      return { studentId: enrollment.studentId };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    if (!result) return actionError("Yalnızca aktif ders kayıtlarının ücreti güncellenebilir.");
+    if (result === "ABOVE_STANDARD") return actionError("İndirimli ücret standart ders ücretini aşamaz.");
+
+    revalidatePath(`/ogrenciler/${result.studentId}`);
+    revalidatePath("/tahsilatlar");
+    revalidatePath("/gelirler");
+    return actionSuccess("Aylık ders ücreti güncellendi.");
+  } catch (error) {
+    return failed("updateEnrollmentFee", error, "Ücret güncellenemedi. Sayfayı yenileyip tekrar deneyin.");
+  }
+}
+
 export async function cancelConvertedPreRegistration(
   _state: ActionState,
   formData: FormData,

@@ -18,6 +18,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { StudentProfileDialog } from "@/components/student-profile-dialog";
 import { StudentPaymentDialog } from "@/components/student-payment-dialog";
 import { StudentEnrollmentStatusDialog } from "@/components/student-enrollment-status-dialog";
+import { StudentEnrollmentFeeDialog } from "@/components/student-enrollment-fee-dialog";
 import { TableSortLink } from "@/components/table-sort-link";
 import { canMutateOperations, getCurrentUser } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -315,7 +316,19 @@ export default async function StudentDetailPage({
                       <StatusBadge status={enrollment.status} />
                     </TableCell>
                     <TableCell>
-                      {formatMoney(enrollment.agreedFeeAmount)}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {formatMoney(enrollment.agreedFeeAmount)}
+                        {enrollment.status === "ACTIVE" && canMutateOperations(user.role) ? (
+                          <StudentEnrollmentFeeDialog
+                            key={enrollment.agreedFeeAmount.toFixed(2)}
+                            enrollmentId={enrollment.id}
+                            courseName={enrollment.course.name}
+                            currentAmount={enrollment.agreedFeeAmount.toFixed(2)}
+                            standardAmount={enrollment.course.studentFeeAmount.toFixed(2)}
+                            standardLabel={formatMoney(enrollment.course.studentFeeAmount)}
+                          />
+                        ) : null}
+                      </div>
                     </TableCell>
                     <TableCell>{enrollment.monthlySessionCount}/ay</TableCell>
                   </TableRow>
